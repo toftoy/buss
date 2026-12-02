@@ -94,8 +94,8 @@ age and fuel are in Entur's vehicle register, which is not open.
   Pack*, see `models/CREDITS.md`) drawn with three.js (0.160.1, loaded from unpkg) as a MapLibre
   custom layer, all buses in a few instanced draw calls. The body is painted in the line colour;
   windows, windscreen, an amber destination display at the front, headlights and red tail lights
-  make the direction obvious. Close up they are true to size (12 m); further out they grow so they
-  stay visible, and where a building hides a bus it shows faintly through it. A pill above the roof
+  make the direction obvious. A bus is never shorter than about 80 px on screen, so it reads when
+  zoomed out; only zoomed well in (zoom 18+) is it true to size (12 m), and where a building hides a bus it shows faintly through it. A pill above the roof
   says "line → destination". Soft shadow, wheels that turn while driving, a slight bob and lean in
   turns; after sunset the headlights light up the road ahead; in a queue the sign and lights blink
   red/amber; buses probably in a tunnel are see-through. Reduced-motion settings turn the animation

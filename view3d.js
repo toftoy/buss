@@ -29,7 +29,14 @@
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   // Real size of a city bus. Close up the buses are true to scale; further out they grow so they stay visible.
   const REAL = { len: 12, wid: 2.55, h: 3.05 };
-  const busScale = z => Math.min(16, z >= 16.5 ? Math.max(1, Math.pow(2, 0.5 * (17.7 - z))) : 1.51 * Math.pow(2, 0.97 * (16.5 - z)));
+  // Bus size: never shorter than MIN_PX on screen (so it reads when zoomed out), true size only
+  // when that is already bigger (zoomed well in). The model is 12 m long.
+  const MIN_PX = 80;
+  const busScale = z => {
+    const lat = map3.getCenter().lat * Math.PI / 180;
+    const metresPerPx = 40075016.686 * Math.cos(lat) / (512 * Math.pow(2, z));
+    return Math.min(16, Math.max(1, MIN_PX * metresPerPx / 12));
+  };
 
   const map3 = new maplibregl.Map({
     container: host.querySelector(".ml"), style: STYLE,
