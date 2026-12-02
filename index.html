@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bussene i Bergen</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Layout: full-height main view (geographic map or line diagram) with a docked panel (left on desktop, bottom sheet on phone). */
+:root {
+  --bg: #f3f5f4;
+  --panel: #ffffff;
+  --fg: #17211d;
+  --muted: #5d6b65;
+  --line: #d9e0dc;
+  --accent: #1f7a4d;
+  --late: #b4431f;
+  --early: #2b5fa6;
+  --tunnel: #6b5a3a;
+  --l12: #c2410c;
+  --l19: #7c3aed;
+  --l26: #0e7490;
+  --l27: #be185d;
+  --other: #7d8a84;
+  --display: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101513; --panel: #171e1b; --fg: #e6ece9; --muted: #95a39c; --line: #2a3430;
+    --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a;
+    --l12: #fb923c; --l19: #a78bfa; --l26: #22b8cf; --l27: #f472b6; --other: #6b7872;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--body); display: grid; grid-template-columns: 340px 1fr; }
+#panel { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; z-index: 2;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: 16px; padding-block: 16px; gap: 14px; }
+main { position: relative; min-height: 0; min-width: 0; height: 100%; }
+#map { height: 100%; }
+#schematic { height: 100%; overflow: auto; padding: 20px max(16px, env(safe-area-inset-right, 0px)) 40px 20px; }
+h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-wrap: balance; }
+.sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--other); flex: none; }
+.dot.ok { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.dot.err { background: var(--late); }
+.seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 3px; }
+.seg button { font: 600 13px var(--body); border: 0; border-radius: 5px; padding: 7px 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--panel); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font: 700 16px/1 var(--display); border: 2px solid var(--c); color: var(--c); background: transparent; border-radius: 6px; padding: 6px 10px; cursor: pointer; min-width: 44px; }
+.chip[aria-pressed="true"] { background: var(--c); color: #fff; }
+.chip:focus-visible, button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.chip small { font: 500 11px var(--body); margin-left: 4px; opacity: .85; }
+label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.section-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+#list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+#list li { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; padding: 9px 4px; border-top: 1px solid var(--line); cursor: pointer; }
+#list li:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.badge { font: 700 17px/1 var(--display); color: #fff; background: var(--c); border-radius: 6px; padding: 6px 0; text-align: center; }
+.badge.tun { background: transparent; color: var(--c); border: 2px dashed var(--c); padding: 4px 0; }
+.dest { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.meta.tun { color: var(--tunnel); font-weight: 600; }
+.delay { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.delay.late { color: var(--late); } .delay.early { color: var(--early); } .delay.ok { color: var(--accent); }
+.empty { color: var(--muted); font-size: 13px; padding: 12px 4px; border-top: 1px solid var(--line); }
+.foot { font-size: 11px; color: var(--muted); }
+.foot a { color: inherit; }
+
+/* Map markers */
+.bus { position: relative; width: 34px; height: 34px; }
+.bus .b { position: absolute; inset: 4px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center;
+  font: 700 13px/1 var(--display); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.bus .arrow { position: absolute; inset: 0; transform: rotate(var(--r)); }
+.bus .arrow::before { content: ""; position: absolute; left: 50%; top: -3px; transform: translateX(-50%);
+  border: 6px solid transparent; border-bottom: 8px solid var(--c); border-top: 0; }
+.bus.minor { width: 22px; height: 22px; opacity: .8; }
+.bus.minor .b { inset: 2px; font-size: 10px; border-width: 1px; }
+.bus.minor .arrow::before { border-width: 0 4px 5px; top: -2px; }
+.bus.stale { opacity: .45; }
+.bus.tun .b { background: var(--panel); color: var(--c); border: 2px dashed var(--c); box-shadow: none; }
+.tunnel-label { background: var(--panel); color: var(--tunnel); border: 1px solid var(--tunnel); font: 600 11px var(--body); box-shadow: none; padding: 1px 6px; }
+.tunnel-label::before { display: none; }
+.leaflet-popup-content { font: 13px/1.45 var(--body); }
+.leaflet-popup-content b { font-family: var(--display); font-size: 16px; }
+
+/* Line diagram */
+.lines { display: flex; gap: 28px; align-items: flex-start; width: max-content; }
+.col { width: 250px; flex: none; }
+.col-head { display: flex; align-items: center; gap: 10px; position: sticky; top: -20px; background: var(--bg); padding: 4px 0 10px; z-index: 3; }
+.col-head .badge { width: 44px; }
+.col-head .ends { font-size: 12px; color: var(--muted); line-height: 1.35; min-width: 0; }
+.col-head .ends b { color: var(--fg); font-weight: 600; }
+.track { position: relative; }
+.track .rail { position: absolute; left: 62px; width: 6px; border-radius: 3px; background: var(--c); }
+.track .rail.tun { background: repeating-linear-gradient(to bottom, var(--c) 0 6px, transparent 6px 11px); }
+.track .stop { position: absolute; left: 58px; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--panel); border: 3px solid var(--c); }
+.track .stop.end { width: 18px; height: 18px; margin-top: -9px; left: 56px; }
+.track .name { position: absolute; left: 82px; right: 0; transform: translateY(-50%); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track .name.end { font-weight: 700; }
+.track .tunname { position: absolute; left: 82px; transform: translateY(-50%); font-size: 11px; font-weight: 600; color: var(--tunnel); font-style: italic; }
+.track .vb { position: absolute; width: 22px; height: 22px; margin-top: -11px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center;
+  font: 700 13px/1 var(--display); border: 2px solid var(--bg); cursor: pointer; padding: 0; z-index: 2; }
+.track .vb.down { left: 34px; } .track .vb.up { left: 8px; }
+.track .vb.tun { background: var(--bg); color: var(--c); border: 2px dashed var(--c); }
+.track .vb.stale { opacity: .45; }
+.lane-key { font-size: 11px; color: var(--muted); display: flex; gap: 10px; margin-bottom: 8px; }
+.diag-note { color: var(--muted); font-size: 13px; max-width: 60ch; }
+@media (prefers-reduced-motion: no-preference) { .track .vb { transition: top .9s linear; } }
+
+@media (max-width: 720px) {
+  body { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  main { grid-row: 1; }
+  #panel { grid-row: 2; border-right: 0; border-top: 1px solid var(--line); max-height: 48vh;
+    padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); gap: 10px; }
+  h1 { font-size: 22px; }
+  .col { width: 220px; }
+}
+@media (prefers-reduced-motion: no-preference) { .leaflet-marker-icon { transition: transform .9s linear; } .leaflet-zoom-anim .leaflet-marker-icon { transition: none; } }
+</style>
+</head>
+<body>
+<aside id="panel">
+  <div>
+    <h1>Bussene i Bergen</h1>
+    <div class="sub">Sanntidsposisjon for Skyss-bussene</div>
+  </div>
+  <div class="status" aria-live="polite"><span class="dot" id="dot"></span><span id="status">Henter posisjoner …</span></div>
+  <div class="seg" role="group" aria-label="Visning">
+    <button id="viewMap" aria-pressed="true">Kart</button>
+    <button id="viewDiagram" aria-pressed="false">Linjekart</button>
+  </div>
+  <div>
+    <div class="section-label">Mine linjer</div>
+    <div class="chips" id="chips" style="margin-top:6px"></div>
+  </div>
+  <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> Vis alle andre busser også (grå)</label>
+  <div class="section-label" id="listLabel">På veien nå</div>
+  <ul id="list"></ul>
+  <div class="foot">Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
+</aside>
+<main>
+  <div id="map" role="region" aria-label="Kart over Bergen med busser"></div>
+  <div id="schematic" role="region" aria-label="Linjekart" hidden></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// ---------- Settings ----------
+const FAVORITES = ["12", "19", "26", "27"];
+const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
+const JOURNEY_URL = "https://api.entur.io/journey-planner/v3/graphql";
+const CLIENT_NAME = "privat-bergen-bussmap";
+const POLL_MS = 10000;
+const STALE_MS = 3 * 60 * 1000;
+
+// Tunnels without GPS coverage. Portal positions are approximate: adjust if detection misfires.
+// a = south portal (Kalfaret/Mulen), b = north portal (Sandviken).
+const TUNNELS = [
+  { name: "Fløyfjellstunnelen", a: [60.3855, 5.3437], b: [60.4172, 5.3290], length: 3800, radius: 450 }
+];
+const TUNNEL_SPEED = 12.5;        // m/s (~45 km/h) used to estimate progress through the tunnel
+const TUNNEL_QUIET_S = 40;        // no new position for this long near a portal => probably inside
+const TUNNEL_GRACE_M = 1500;      // after "should have come out" + this distance, stop guessing
+
+const VEHICLES_QUERY = `{ vehicles(codespaceId: "SKY") {
+  vehicleId destinationName bearing delay lastUpdated
+  line { lineRef publicCode lineName }
+  location { latitude longitude }
+} }`;
+const LINE_QUERY = `query($id: ID!) { line(id: $id) {
+  id publicCode
+  journeyPatterns { id directionType
+    quays { id name latitude longitude }
+    pointsOnLink { points }
+  }
+} }`;
+
+// ---------- Small helpers ----------
+const colorFor = code => FAVORITES.includes(code) ? `var(--l${code})` : "var(--other)";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const R = 6371000, rad = x => x * Math.PI / 180, deg = x => x * 180 / Math.PI;
+function dist(a, b) {
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearingOf(a, b) {
+  const y = Math.sin(rad(b[1] - a[1])) * Math.cos(rad(b[0]));
+  const x = Math.cos(rad(a[0])) * Math.sin(rad(b[0])) - Math.sin(rad(a[0])) * Math.cos(rad(b[0])) * Math.cos(rad(b[1] - a[1]));
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+const angleDiff = (a, b) => { const d = Math.abs(((a - b) % 360 + 360) % 360); return d > 180 ? 360 - d : d; };
+const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+// Local flat projection (metres), good enough within a city.
+const LAT0 = 60.39, KX = Math.cos(rad(LAT0)) * 111320, KY = 110540;
+const xy = p => [(p[1] - 5.33) * KX, (p[0] - LAT0) * KY];
+function decodePolyline(str) {
+  const out = []; let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const which of [0, 1]) {
+      let shift = 0, result = 0, b;
+      do { b = str.charCodeAt(i++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+      const d = result & 1 ? ~(result >> 1) : result >> 1;
+      if (which === 0) lat += d; else lon += d;
+    }
+    out.push([lat / 1e5, lon / 1e5]);
+  }
+  return out;
+}
+function delayInfo(sec) {
+  if (sec == null || isNaN(sec)) return { text: "", cls: "" };
+  const m = Math.round(sec / 60);
+  if (m >= 2) return { text: `${m} min forsinket`, cls: "late" };
+  if (m <= -2) return { text: `${-m} min tidlig`, cls: "early" };
+  return { text: "I rute", cls: "ok" };
+}
+function fmtAge(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r && m < 5 ? `${m} min ${r} s` : `${m} min`;
+}
+const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9æøå]/g, "");
+
+// ---------- State ----------
+let active = new Set((store.get("bb.active", FAVORITES) || []).filter(c => FAVORITES.includes(c)));
+let showAll = !!store.get("bb.all", false);
+let view = store.get("bb.view", "map") === "diagram" ? "diagram" : "map";
+const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
+const history = new Map();    // key -> { pos, movedAt, prevPos }
+const routes = new Map();     // line code -> route | { error }
+const keyOf = v => v.vehicleId + "|" + (v.line?.publicCode ?? "");
+const posOf = v => [v.location.latitude, v.location.longitude];
+
+// ---------- Tunnel guess ----------
+// A bus is "probably in a tunnel" when its last real position is near a portal, it was heading
+// into the tunnel, and no new position has arrived for a while. Progress is estimated from time.
+function tunnelGuess(v, now) {
+  const h = history.get(keyOf(v));
+  if (!h || !v.location) return null;
+  const quiet = (now - h.movedAt) / 1000;
+  if (quiet < TUNNEL_QUIET_S) return null;
+  const pos = posOf(v);
+  let heading = typeof v.bearing === "number" && !isNaN(v.bearing) ? v.bearing : null;
+  if (heading == null && h.prevPos && dist(h.prevPos, pos) > 30) heading = bearingOf(h.prevPos, pos);
+  for (const t of TUNNELS) {
+    for (const [P, Q] of [[t.a, t.b], [t.b, t.a]]) {
+      const dP = dist(pos, P);
+      if (dP > t.radius) continue;
+      if (heading != null && angleDiff(heading, bearingOf(P, Q)) > 65) continue;
+      const travelled = quiet * TUNNEL_SPEED - dP;
+      if (travelled > t.length + TUNNEL_GRACE_M) return { tunnel: t, overdue: true, quiet };
+      const progress = Math.min(1, Math.max(0, travelled / t.length));
+      const est = lerp(P, Q, progress);
+      return { tunnel: t, progress, est, quiet, overdue: false, heading: bearingOf(P, Q) };
+    }
+  }
+  return null;
+}
+function displayPos(v, g) { return g && !g.overdue ? g.est : posOf(v); }
+
+// ---------- Routes (for the line diagram and route lines on the map) ----------
+function buildRoute(code, line) {
+  const pats = (line?.journeyPatterns || []).filter(p => p.quays?.length > 1);
+  if (!pats.length) return { error: "Fant ingen stopp for linjen." };
+  const pick = list => list.reduce((a, b) => (b.quays.length > a.quays.length ? b : a));
+  const outbound = pats.filter(p => p.directionType === "outbound");
+  const pat = pick(outbound.length ? outbound : pats);
+  const quays = pat.quays.filter(q => q.latitude != null).map(q => ({ name: q.name, pos: [q.latitude, q.longitude] }));
+  let poly = pat.pointsOnLink?.points ? decodePolyline(pat.pointsOnLink.points) : [];
+  if (poly.length < 2) poly = quays.map(q => q.pos);
+  const pxy = poly.map(xy), cum = [0];
+  for (let i = 1; i < pxy.length; i++) cum.push(cum[i - 1] + Math.hypot(pxy[i][0] - pxy[i - 1][0], pxy[i][1] - pxy[i - 1][1]));
+  const route = { code, poly, pxy, cum, quays };
+  let seg = 0;
+  for (const q of quays) { const pr = project(route, q.pos, seg); q.d = pr.d; seg = pr.seg; }
+  for (let i = 1; i < quays.length; i++) if (quays[i].d < quays[i - 1].d) quays[i].d = quays[i - 1].d;
+  // Which gaps between stops run through a tunnel
+  route.tunnels = [];
+  for (const t of TUNNELS) {
+    const A = project(route, t.a, 0), B = project(route, t.b, 0);
+    if (A.dist < t.radius && B.dist < t.radius) route.tunnels.push({ name: t.name, d0: Math.min(A.d, B.d), d1: Math.max(A.d, B.d) });
+  }
+  return route;
+}
+function project(route, p, fromSeg = 0) {
+  const [px, py] = xy(p); let best = { dist: Infinity, d: 0, seg: 0 };
+  const { pxy, cum } = route;
+  for (let i = Math.max(0, fromSeg); i < pxy.length - 1; i++) {
+    const [ax, ay] = pxy[i], [bx, by] = pxy[i + 1];
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    const t = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
+    const d = Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+    if (d < best.dist) best = { dist: d, d: cum[i] + Math.sqrt(L2) * t, seg: i };
+  }
+  return best;
+}
+// Fractional stop index for a distance along the route.
+function stopIndexAt(route, d) {
+  const q = route.quays;
+  if (d <= q[0].d) return 0;
+  for (let i = 0; i < q.length - 1; i++) {
+    if (d <= q[i + 1].d) { const span = q[i + 1].d - q[i].d; return i + (span > 0 ? (d - q[i].d) / span : 0); }
+  }
+  return q.length - 1;
+}
+function directionOn(route, v, pr) {
+  const dest = norm(v.destinationName), first = norm(route.quays[0].name), last = norm(route.quays.at(-1).name);
+  if (dest) {
+    if (last && (last.startsWith(dest) || dest.startsWith(last))) return 1;
+    if (first && (first.startsWith(dest) || dest.startsWith(first))) return -1;
+  }
+  const h = history.get(keyOf(v));
+  let heading = typeof v.bearing === "number" && !isNaN(v.bearing) ? v.bearing : null;
+  if (heading == null && h?.prevPos && dist(h.prevPos, posOf(v)) > 30) heading = bearingOf(h.prevPos, posOf(v));
+  if (heading != null) {
+    const i = Math.min(pr.seg, route.poly.length - 2);
+    return angleDiff(heading, bearingOf(route.poly[i], route.poly[i + 1])) < 90 ? 1 : -1;
+  }
+  return 1;
+}
+const routeLayers = new Map();
+async function loadRoute(code) {
+  if (routes.has(code)) return;
+  routes.set(code, { loading: true });
+  const sample = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef);
+  const id = sample?.line.lineRef || `SKY:Line:${code}`;
+  try {
+    const res = await fetch(JOURNEY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+      body: JSON.stringify({ query: LINE_QUERY, variables: { id } })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors?.length) throw new Error(json.errors[0].message);
+    routes.set(code, buildRoute(code, json.data?.line));
+  } catch (e) {
+    routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).` });
+  }
+  render();
+}
+
+// ---------- Map ----------
+const map = L.map("map", { zoomControl: true }).setView([60.39, 5.33], 12);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+for (const t of TUNNELS) {
+  L.polyline([t.a, t.b], { color: "#8a7650", weight: 5, opacity: .7, dashArray: "6 8", interactive: false }).addTo(map)
+    .bindTooltip(t.name, { permanent: true, direction: "right", className: "tunnel-label", offset: [10, 0] });
+}
+const markers = new Map();
+let fitted = false;
+
+function iconFor(v, fav, stale, g) {
+  const code = v.line?.publicCode ?? "?";
+  const tun = g && !g.overdue;
+  const bearing = tun ? g.heading : v.bearing;
+  const hasBearing = typeof bearing === "number" && !isNaN(bearing);
+  const size = fav ? 34 : 22;
+  return L.divIcon({
+    className: "",
+    iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2],
+    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
+      ${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
+  });
+}
+function tunnelText(g) {
+  if (!g) return "";
+  if (g.overdue) return `Ingen posisjon på ${fmtAge(g.quiet * 1000)} etter ${g.tunnel.name}`;
+  return `Trolig i ${g.tunnel.name} · ca. ${Math.round(g.progress * 100)} % gjennom`;
+}
+function popupFor(v, g, now) {
+  const d = delayInfo(v.delay);
+  const h = history.get(keyOf(v));
+  const lastFix = h ? now - h.movedAt : now - Date.parse(v.lastUpdated);
+  return `<b>${esc(v.line?.publicCode)}</b> mot ${esc(v.destinationName || "ukjent")}<br>
+    ${g ? `<span style="color:var(--tunnel);font-weight:600">${esc(tunnelText(g))}</span><br>` : ""}
+    ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>`;
+}
+function renderMap(now) {
+  const seen = new Set();
+  for (const v of vehicles.values()) {
+    if (!v.location) continue;
+    const code = v.line?.publicCode;
+    const fav = FAVORITES.includes(code);
+    if (!(fav ? active.has(code) : showAll)) continue;
+    const g = tunnelGuess(v, now);
+    const stale = now - (history.get(keyOf(v))?.movedAt ?? Date.parse(v.lastUpdated)) > STALE_MS;
+    const key = keyOf(v); seen.add(key);
+    const pos = displayPos(v, g);
+    let m = markers.get(key);
+    if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
+    else m.setLatLng(pos);
+    m.setIcon(iconFor(v, fav, stale, g));
+    m.bindPopup(popupFor(v, g, now));
+  }
+  for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
+  // Route lines for active favourites
+  for (const code of FAVORITES) {
+    const r = routes.get(code), on = active.has(code) && r?.poly;
+    if (on && !routeLayers.has(code)) {
+      const color = getComputedStyle(document.documentElement).getPropertyValue(`--l${code}`).trim();
+      routeLayers.set(code, L.polyline(r.poly, { color, weight: 3, opacity: .35, interactive: false }).addTo(map));
+    } else if (!on && routeLayers.has(code)) { map.removeLayer(routeLayers.get(code)); routeLayers.delete(code); }
+  }
+}
+
+// ---------- Line diagram ----------
+const ROW = 30, TUN_ROW = 58;
+function renderDiagram(now) {
+  const host = document.getElementById("schematic");
+  const codes = FAVORITES.filter(c => active.has(c));
+  if (!codes.length) { host.innerHTML = `<p class="diag-note">Velg en linje i panelet for å se linjekartet.</p>`; return; }
+  const wrap = document.createElement("div"); wrap.className = "lines";
+  for (const code of codes) {
+    const r = routes.get(code);
+    const col = document.createElement("section"); col.className = "col"; col.style.setProperty("--c", colorFor(code));
+    if (!r || r.loading) { col.innerHTML = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends">Henter stopp …</div></div>`; wrap.appendChild(col); continue; }
+    if (r.error) { col.innerHTML = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends">${esc(r.error)}</div></div>`; wrap.appendChild(col); continue; }
+    const q = r.quays;
+    // y position of each stop: tunnel gaps get extra room
+    const tunGap = i => r.tunnels.find(t => q[i].d < t.d1 && q[i + 1].d > t.d0);
+    const ys = [0];
+    for (let i = 0; i < q.length - 1; i++) ys.push(ys[i] + (tunGap(i) ? TUN_ROW : ROW));
+    const yAt = f => { const i = Math.min(Math.floor(f), q.length - 1); return i >= q.length - 1 ? ys[i] : ys[i] + (ys[i + 1] - ys[i]) * (f - i); };
+
+    let html = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends"><b>${esc(q[0].name)}</b><br>↕ <b>${esc(q.at(-1).name)}</b></div></div>
+      <div class="lane-key"><span>↑ mot ${esc(q[0].name)}</span><span>↓ mot ${esc(q.at(-1).name)}</span></div>
+      <div class="track" style="height:${ys.at(-1) + 20}px;margin-top:10px">`;
+    for (let i = 0; i < q.length - 1; i++) {
+      const t = tunGap(i);
+      html += `<div class="rail ${t ? "tun" : ""}" style="top:${ys[i]}px;height:${ys[i + 1] - ys[i]}px"></div>`;
+      if (t) html += `<div class="tunname" style="top:${(ys[i] + ys[i + 1]) / 2}px">${esc(t.name)}</div>`;
+    }
+    q.forEach((s, i) => {
+      const end = i === 0 || i === q.length - 1 ? "end" : "";
+      html += `<div class="stop ${end}" style="top:${ys[i]}px"></div><div class="name ${end}" style="top:${ys[i]}px" title="${esc(s.name)}">${esc(s.name)}</div>`;
+    });
+    for (const v of vehicles.values()) {
+      if (v.line?.publicCode !== code || !v.location) continue;
+      const g = tunnelGuess(v, now);
+      const pr = project(r, displayPos(v, g));
+      if (pr.dist > 400) continue;
+      const dir = directionOn(r, v, project(r, posOf(v)));
+      const stale = !g && now - (history.get(keyOf(v))?.movedAt ?? 0) > STALE_MS;
+      const tun = g && !g.overdue;
+      const tip = `${code} mot ${v.destinationName || "ukjent"}${g ? " – " + tunnelText(g) : ""}`;
+      html += `<button class="vb ${dir > 0 ? "down" : "up"} ${tun ? "tun" : ""} ${stale ? "stale" : ""}" style="top:${yAt(stopIndexAt(r, pr.d)).toFixed(1)}px"
+        data-key="${esc(keyOf(v))}" title="${esc(tip)}" aria-label="${esc(tip)}">${dir > 0 ? "↓" : "↑"}</button>`;
+    }
+    html += `</div>`;
+    col.innerHTML = html;
+    wrap.appendChild(col);
+  }
+  host.textContent = "";
+  host.appendChild(wrap);
+  host.querySelectorAll(".vb").forEach(b => b.onclick = () => focusVehicle(b.dataset.key));
+}
+
+// ---------- Panel ----------
+function renderChips() {
+  const el = document.getElementById("chips");
+  el.textContent = "";
+  for (const code of FAVORITES) {
+    const n = [...vehicles.values()].filter(v => v.line?.publicCode === code).length;
+    const b = document.createElement("button");
+    b.className = "chip"; b.id = "chip-" + code;
+    b.style.setProperty("--c", colorFor(code));
+    b.setAttribute("aria-pressed", active.has(code));
+    b.innerHTML = `${code}<small>${n} ${n === 1 ? "buss" : "busser"}</small>`;
+    b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); store.set("bb.active", [...active]); render(); };
+    el.appendChild(b);
+  }
+}
+function renderList(now) {
+  const list = document.getElementById("list");
+  list.textContent = "";
+  const favs = [...vehicles.values()]
+    .filter(v => FAVORITES.includes(v.line?.publicCode) && active.has(v.line.publicCode) && v.location)
+    .sort((a, b) => Number(a.line.publicCode) - Number(b.line.publicCode) || String(a.destinationName).localeCompare(b.destinationName, "nb"));
+  document.getElementById("listLabel").textContent = `På veien nå · ${favs.length}`;
+  if (!favs.length) {
+    const li = document.createElement("li"); li.className = "empty";
+    li.textContent = active.size ? "Ingen av de valgte bussene kjører akkurat nå." : "Velg en linje over for å se bussene.";
+    list.appendChild(li);
+  }
+  for (const v of favs) {
+    const d = delayInfo(v.delay), g = tunnelGuess(v, now);
+    const h = history.get(keyOf(v));
+    const tun = g && !g.overdue;
+    const li = document.createElement("li"); li.tabIndex = 0;
+    li.innerHTML = `<div class="badge ${tun ? "tun" : ""}" style="--c:${colorFor(v.line.publicCode)}">${esc(v.line.publicCode)}</div>
+      <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
+      <div class="meta ${g ? "tun" : ""}">${g ? esc(tunnelText(g)) : "Posisjon " + esc(fmtAge(now - (h?.movedAt ?? now))) + " gammel"}</div></div>
+      <div class="delay ${d.cls}">${esc(d.text)}</div>`;
+    li.onclick = () => focusVehicle(keyOf(v));
+    li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); } };
+    list.appendChild(li);
+  }
+  return favs;
+}
+function focusVehicle(key) {
+  const v = vehicles.get(key); if (!v) return;
+  setView("map");
+  const pos = displayPos(v, tunnelGuess(v, Date.now()));
+  map.setView(pos, Math.max(map.getZoom(), 15));
+  markers.get(key)?.openPopup();
+}
+function setView(next) {
+  view = next; store.set("bb.view", view);
+  document.getElementById("map").hidden = view !== "map";
+  document.getElementById("schematic").hidden = view !== "diagram";
+  document.getElementById("viewMap").setAttribute("aria-pressed", view === "map");
+  document.getElementById("viewDiagram").setAttribute("aria-pressed", view === "diagram");
+  document.getElementById("showAllWrap").hidden = view !== "map";
+  if (view === "map") map.invalidateSize();
+  render();
+}
+
+function render() {
+  const now = Date.now();
+  renderChips();
+  const favs = renderList(now);
+  renderMap(now);
+  if (view === "diagram") renderDiagram(now);
+  if (!fitted && favs.length && view === "map") {
+    fitted = true;
+    map.fitBounds(L.latLngBounds(favs.map(v => displayPos(v, tunnelGuess(v, now)))).pad(0.15), { maxZoom: 14 });
+  }
+}
+
+// ---------- Polling ----------
+function setStatus(text, state) {
+  document.getElementById("status").textContent = text;
+  document.getElementById("dot").className = "dot " + (state || "");
+}
+let inflight = false;
+async function poll() {
+  if (inflight || document.hidden) return;
+  inflight = true;
+  try {
+    const res = await fetch(VEHICLES_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+      body: JSON.stringify({ query: VEHICLES_QUERY })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors?.length) throw new Error(json.errors[0].message);
+    const now = Date.now(), fresh = new Set();
+    for (const v of json.data?.vehicles ?? []) {
+      if (!v.location) continue;
+      const key = keyOf(v); fresh.add(key);
+      const pos = posOf(v), h = history.get(key);
+      const fixTime = Math.min(now, Date.parse(v.lastUpdated) || now);
+      if (!h) history.set(key, { pos, movedAt: fixTime, prevPos: null });
+      else if (dist(h.pos, pos) > 15) history.set(key, { pos, movedAt: fixTime, prevPos: h.pos });
+      vehicles.set(key, v);
+    }
+    // Keep buses that dropped out of the feed only while they are probably inside a tunnel.
+    for (const [key, v] of vehicles) {
+      if (fresh.has(key)) continue;
+      const g = tunnelGuess(v, now);
+      if (!g || g.overdue) { vehicles.delete(key); history.delete(key); }
+    }
+    for (const code of FAVORITES) if (active.has(code)) loadRoute(code);
+    render();
+    setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${fresh.size} busser i trafikk`, "ok");
+  } catch (e) {
+    setStatus(`Fikk ikke hentet posisjoner (${e.message}). Prøver igjen om litt.`, "err");
+  } finally {
+    inflight = false;
+  }
+}
+
+const showAllEl = document.getElementById("showAll");
+showAllEl.checked = showAll;
+showAllEl.onchange = () => { showAll = showAllEl.checked; store.set("bb.all", showAll); render(); };
+document.getElementById("viewMap").onclick = () => setView("map");
+document.getElementById("viewDiagram").onclick = () => setView("diagram");
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+setView(view);
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>
