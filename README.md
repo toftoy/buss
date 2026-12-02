@@ -84,7 +84,10 @@ age and fuel are in Entur's vehicle register, which is not open.
   blocks in their line colour (queue = "!" bubble, tunnel = see-through). A game-style HUD shows the
   clock, buses, average delay, queues, buses in tunnels and a punctuality bar (share less than 2 min
   late). Day and night follow the clock: lit windows and headlights after dark. Drag, scroll or
-  pinch; tap a bus for the bus window. The world is generated from the routes, not real map data.
+  pinch; tap a bus for the bus window. Roads, buildings and mountains are generated from the routes;
+  sea, beaches and lakes come from OpenStreetMap (coastline + natural=water via Overpass, cached a
+  week per world). Termini and interchanges get name signs, routes are drawn in their line colours on
+  the roads, buses carry a plate in their line colour, and a compass shows north.
 - **3D** (`view3d.js`): MapLibre GL with OpenFreeMap's free vector tiles and 3D buildings. Buses are
   extruded blocks in their line colour, pointed in the direction of travel, with the line number;
   they grow when you zoom out so they stay visible. Tap a bus for the bus window.

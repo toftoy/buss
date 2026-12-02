@@ -8,8 +8,8 @@
     <div class="ghud" aria-live="off">
       <div class="gtitle">BERGEN <span class="gclock"></span></div>
       <div class="gstats"></div>
-      <div class="gbar"><div class="gbar-l">PUNKTLIGHET</div><div class="gbar-t"><div class="gbar-f"></div></div><div class="gbar-v"></div></div>
     </div>
+    <div class="gcompass" aria-label="Nord er opp mot høyre"><span>N</span></div>
     <div class="gctl"><button type="button" data-z="in" aria-label="Zoom inn">+</button><button type="button" data-z="out" aria-label="Zoom ut">−</button><button type="button" data-z="fit" aria-label="Vis hele byen">ALT</button></div>
     <div class="gnote" hidden></div>`;
   const style = document.createElement("style");
@@ -25,15 +25,25 @@
     #game .gstat b { display: block; font-size: 15px; line-height: 1.1; }
     #game .gstat span { font-size: 9px; letter-spacing: .08em; color: #b8c4d9; }
     #game .gstat.warn b { color: #ffb347; } #game .gstat.tun b { color: #d9c08a; }
-    #game .gbar { display: flex; align-items: center; gap: 8px; background: rgba(27,35,51,.82); border: 2px solid #3d4b66; border-radius: 3px; padding: 4px 8px; width: min(320px, 100%); font-size: 10px; }
-    #game .gbar-t { flex: 1; height: 10px; background: #2a3448; border: 1px solid #55627e; }
+    #game .gbar-t { height: 5px; margin-top: 3px; background: #2a3448; }
     #game .gbar-f { height: 100%; width: 0; background: #6ad36a; transition: width .6s; }
-    #game .gbar-v { font-size: 12px; min-width: 38px; text-align: right; }
+    #game .gcompass { position: absolute; left: max(10px, env(safe-area-inset-left, 0px)); bottom: 12px; width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(27,35,51,.82); border: 2px solid #55627e; pointer-events: none; }
+    #game .gcompass::before { content: ""; position: absolute; left: 50%; top: 50%; width: 3px; height: 17px; background: #ff6b5a; transform-origin: 50% 100%;
+      transform: translate(-50%, -100%) rotate(63.4deg); }
+    #game .gcompass span { position: absolute; font: 700 12px Silkscreen, ui-monospace, monospace; color: #fff; right: 2px; top: 1px; }
     #game .gctl { position: absolute; right: max(10px, env(safe-area-inset-right, 0px)); top: 10px; display: flex; flex-direction: column; gap: 6px; }
     #game .gctl button { width: 40px; height: 36px; font: 700 14px Silkscreen, ui-monospace, monospace; color: #fff; background: #2a3448; border: 2px solid #55627e; border-radius: 3px; cursor: pointer; }
     #game .gctl button:active { background: #3d4b66; }
     #game .gnote { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font: 12px Silkscreen, ui-monospace, monospace; color: #fff; background: rgba(27,35,51,.9); padding: 10px 14px; border-radius: 3px; text-align: center; max-width: 80%; }
-    @media (max-width: 720px) { #game .gstat { min-width: 0; padding: 2px 6px; } #game .gstat b { font-size: 13px; } #game .gtitle { font-size: 15px; } }
+    @media (max-width: 720px) {
+      #game .ghud { gap: 4px; right: 56px; }
+      #game .gstats { gap: 4px; flex-wrap: nowrap; overflow: hidden; }
+      #game .gstat { min-width: 0; padding: 2px 5px 3px; border-width: 1px; }
+      #game .gstat b { font-size: 11px; } #game .gstat span { font-size: 7px; }
+      #game .gtitle { font-size: 13px; } #game .gclock { font-size: 11px; }
+      #game .gctl button { width: 36px; height: 32px; font-size: 12px; }
+    }
   `;
   document.head.appendChild(style);
 
@@ -43,6 +53,7 @@
   const CENTRE = [60.3950, 5.3245];            // Torget
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const GRASS = 0, ROAD = 1, STOP = 2, BUILDING = 3, TREE = 4, ROCK = 5, TUNNEL = 6;
+  const LAND = 0, WATER = 1, BEACH = 2;
   let world = null, worldKey = "", running = false, raf = 0, staticDirty = true;
   const cam = { x: 0, y: 0, z: 1, fitted: false };
   const shown = new Map();                     // vehicle key -> { gx, gy, b } as drawn (smoothed)
@@ -131,9 +142,125 @@
         tint[k] = Math.floor(rnd(x, y, 3) * 6);
       } else if (rnd(x, y, 4) < 0.12) grid[k] = TREE;
     }
-    return { W, H, grid, hgt, tint, cell, x0, y1, toCell };
+    // Route lines in their colours (drawn on the roads) and place names for termini and interchanges
+    const lines = [], places = new Map();
+    for (const code of codes) {
+      const r = routes.get(code); if (!r?.pxy) continue;
+      const pts = [];
+      for (let i = 0; i < r.pxy.length; i++) {
+        const tun = (r.tunnels || []).some(t => r.cum[i] > t.d0 && r.cum[i] < t.d1);
+        pts.push([...toCell(r.pxy[i]), tun]);
+      }
+      lines.push({ code, color: cssColor(code), pts });
+      r.quays.forEach((q, i) => {
+        const name = q.spName || q.name, key = norm(name);
+        if (!places.has(key)) places.set(key, { name, pos: toCell(xy(q.pos)), lines: new Set(), end: false });
+        const pl = places.get(key); pl.lines.add(code);
+        if (i === 0 || i === r.quays.length - 1) pl.end = true;
+      });
+    }
+    const labels = [...places.values()].filter(p => p.end || p.lines.size > 1)
+      .sort((a, b) => (b.end - a.end) || (b.lines.size - a.lines.size));
+    const geomKey = `${Math.round(x0)},${Math.round(y1)},${Math.round(cell)},${W},${H}`;
+    return { W, H, grid, hgt, tint, cell, x0, y1, toCell, lines, labels, geomKey, wet: null };
   }
   const iso = (gx, gy) => [(gx - gy) * TW / 2, (gx + gy) * TH / 2];
+
+  // ---------- Sea and lakes from OpenStreetMap ----------
+  // Coastline ways have land on the left; cells just right of them seed a flood fill of the sea.
+  // Lakes are closed natural=water ways. The result is a cell mask, cached per world for a week.
+  const WATER_CACHE = "bb.water.v1:", WATER_MS = 7 * 24 * 3600 * 1000;
+  const toLatLon = ([mx, my]) => [my / KY + LAT0, mx / KX + 5.33];
+  function rle(mask) { let out = [], v = mask[0], n = 0; for (const m of mask) { if (m === v) n++; else { out.push(v + ":" + n); v = m; n = 1; } } out.push(v + ":" + n); return out.join(","); }
+  function unrle(str, len) { const m = new Uint8Array(len); let i = 0; for (const part of str.split(",")) { const [v, n] = part.split(":").map(Number); m.fill(v, i, i + n); i += n; } return m; }
+  async function loadWater(wd) {
+    const key = WATER_CACHE + wd.geomKey;
+    const cached = store.get(key, null);
+    if (cached && Date.now() - cached.t < WATER_MS) { applyWater(wd, unrle(cached.m, wd.W * wd.H)); return; }
+    const [s, w] = toLatLon([wd.x0, wd.y1 - wd.H * wd.cell]), [n, e] = toLatLon([wd.x0 + wd.W * wd.cell, wd.y1]);
+    const bb = `${s.toFixed(4)},${w.toFixed(4)},${n.toFixed(4)},${e.toFixed(4)}`;
+    const q = `[out:json][timeout:40];(way["natural"="coastline"](${bb});way["natural"="water"](${bb}););out geom;`;
+    try {
+      const res = await fetch(OVERPASS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const mask = rasterWater(wd, await res.json());
+      store.set(key, { t: Date.now(), m: rle(mask) });
+      applyWater(wd, mask);
+    } catch (err) { console.warn("Vann:", err.message); }
+  }
+  function rasterWater(wd, json) {
+    const { W, H, cell, x0, y1 } = wd, N = W * H, mask = new Uint8Array(N), coast = new Uint8Array(N), landSeed = new Uint8Array(N);
+    const cellOf = ([lat, lon]) => { const [mx, my] = xy([lat, lon]); return [(mx - x0) / cell, (y1 - my) / cell]; };
+    const idx = (x, y) => x >= 0 && y >= 0 && x < W && y < H ? y * W + x : -1;
+    const seeds = [];
+    const ways = (json.elements || []).filter(e => e.type === "way" && e.geometry?.length > 1);
+    for (const wy of ways.filter(e => e.tags?.natural === "coastline")) {
+      const pts = wy.geometry.map(g => cellOf([g.lat, g.lon]));
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i], L = Math.hypot(bx - ax, by - ay);
+        let px = Math.floor(ax), py = Math.floor(ay);
+        for (let t = 0; t <= L; t += 0.25) {
+          const f = L ? t / L : 0, cx = Math.floor(ax + (bx - ax) * f), cy = Math.floor(ay + (by - ay) * f);
+          if (cx !== px && cy !== py) { const k2 = idx(px, cy); if (k2 >= 0) coast[k2] = 1; }   // no diagonal leaks
+          const k = idx(cx, cy); if (k >= 0) coast[k] = 1;
+          px = cx; py = cy;
+        }
+        if (L > 0) {   // grid y points south, so "right of the way" (the sea) is (-dy, dx) here
+          const mx = (ax + bx) / 2, my = (ay + by) / 2, nx = -(by - ay) / L, ny = (bx - ax) / L;
+          const wk = idx(Math.floor(mx + nx * 0.9), Math.floor(my + ny * 0.9)), lk = idx(Math.floor(mx - nx * 0.9), Math.floor(my - ny * 0.9));
+          if (wk >= 0) seeds.push(wk);
+          if (lk >= 0) landSeed[lk] = 1;
+        }
+      }
+    }
+    // Grow sea and land at the same time from both sides of the coastline, so a gap in the
+    // coastline only gives a local error instead of flooding everything.
+    const label = new Uint8Array(N);            // 0 unknown, 1 sea, 2 land
+    let queue = [];
+    for (const k of seeds) if (!coast[k] && !label[k] && !landSeed[k]) { label[k] = 1; queue.push(k); }
+    for (let k = 0; k < N; k++) if (landSeed[k] && !coast[k] && !label[k]) { label[k] = 2; queue.push(k); }
+    while (queue.length) {
+      const next = [];
+      for (const k of queue) {
+        const x = k % W, y = (k - x) / W;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const n = idx(x + dx, y + dy);
+          if (n >= 0 && !label[n] && !coast[n]) { label[n] = label[k]; next.push(n); }
+        }
+      }
+      queue = next;
+    }
+    for (let k = 0; k < N; k++) if (label[k] === 1) mask[k] = WATER;
+    let wet = 0; for (let k = 0; k < N; k++) wet += mask[k] === WATER;
+    if (wet > N * 0.9) mask.fill(LAND);           // something went badly wrong: better no sea than all sea
+    for (let k = 0; k < N; k++) if (coast[k]) mask[k] = BEACH;
+    // Lakes: closed water ways
+    for (const wy of ways.filter(e => e.tags?.natural === "water" && e.geometry.length > 3)) {
+      const poly = wy.geometry.map(g => cellOf([g.lat, g.lon]));
+      const f0 = poly[0], fl = poly.at(-1); if (Math.hypot(f0[0] - fl[0], f0[1] - fl[1]) > 0.01) continue;
+      const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]);
+      for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(H - 1, Math.ceil(Math.max(...ys))); y++)
+        for (let x = Math.max(0, Math.floor(Math.min(...xs))); x <= Math.min(W - 1, Math.ceil(Math.max(...xs))); x++) {
+          const px = x + 0.5, py = y + 0.5; let inside = false;
+          for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            const [xi, yi] = poly[i], [xj, yj] = poly[j];
+            if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+          }
+          if (inside) mask[y * W + x] = WATER;
+        }
+    }
+    return mask;
+  }
+  function applyWater(wd, mask) {
+    if (wd !== world) return;               // the world was rebuilt meanwhile
+    wd.wet = mask;
+    for (let k = 0; k < mask.length; k++) {
+      if (mask[k] === LAND) continue;
+      const t = wd.grid[k];
+      if (t === BUILDING || t === TREE || t === ROCK) { wd.grid[k] = GRASS; wd.hgt[k] = 0; }
+    }
+    staticDirty = true; kick();
+  }
 
   // Default: the city centre, about 40 tiles across. fit(true): the whole city.
   function fit(all = false) {
@@ -167,21 +294,51 @@
     sky.addColorStop(0, night > .5 ? "#0c1630" : "#9fd3e6"); sky.addColorStop(1, night > .5 ? "#17284a" : "#d7eef2");
     g.fillStyle = sky; g.fillRect(0, 0, w, h);
     if (!world) return;
-    const { W, H, grid, hgt, tint } = world, z = cam.z, hw = TW / 2 * z, hh = TH / 2 * z;
+    const { W, H, grid, hgt, tint, wet } = world, z = cam.z, hw = TW / 2 * z, hh = TH / 2 * z;
     const lit = [];
+    const visible = (cx, cy, up) => !(cx < -hw * 2 || cx > w + hw * 2 || cy < -hh * 2 - up || cy - up > h + hh * 2);
+    // Pass 1: ground (grass, sea, beach, roads, bridges)
+    for (let s = 0; s <= W + H - 2; s++) {
+      for (let x = Math.max(0, s - H + 1); x <= Math.min(W - 1, s); x++) {
+        const y = s - x, k = y * W + x, type = grid[k], water = wet ? wet[k] : LAND;
+        const [cx, cy] = toScreen(...iso(x + 0.5, y + 0.5));
+        if (!visible(cx, cy, 0)) continue;
+        const road = type === ROAD || type === STOP;
+        let top;
+        if (water === WATER) top = (x * 3 + y * 5) % 7 === 0 ? "#5aa7d0" : "#4b9ac6";
+        else if (water === BEACH && !road) top = "#e6d7a3";
+        else if (road) top = (x + y) % 2 ? "#5c6068" : "#585c64";
+        else if (type === ROCK || type === TUNNEL) top = "#8f9a7c";
+        else top = (x + y) % 2 ? "#86bb58" : "#80b553";
+        if (road && water !== LAND) {           // bridge: water below, deck above
+          diamond(g, cx, cy, hw, hh, "#4b9ac6");
+          prism(g, cx, cy, hw * 0.98, hh * 0.98, 3 * z, top, "#8b8f96", "#6f737a");
+        } else diamond(g, cx, cy, hw, hh, top);
+      }
+    }
+    // Route lines in their colours on top of the roads (not inside tunnels)
+    g.lineCap = "round"; g.lineJoin = "round";
+    world.lines.forEach((ln, li) => {
+      g.strokeStyle = ln.color; g.lineWidth = Math.max(1.5, 2.2 * z);
+      const off = (li - (world.lines.length - 1) / 2) * Math.max(1, 1.6 * z);
+      g.beginPath(); let pen = false;
+      for (const [gx, gy, tun] of ln.pts) {
+        if (tun) { pen = false; continue; }
+        const [sx, sy] = toScreen(...iso(gx, gy));
+        if (pen) g.lineTo(sx, sy + off); else g.moveTo(sx, sy + off);
+        pen = true;
+      }
+      g.stroke();
+    });
+    // Pass 2: things that stand up (stop signs, trees, buildings, mountains), back to front
     for (let s = 0; s <= W + H - 2; s++) {
       for (let x = Math.max(0, s - H + 1); x <= Math.min(W - 1, s); x++) {
         const y = s - x, k = y * W + x, type = grid[k];
+        if (type === GRASS || type === ROAD) continue;
         const [cx, cy] = toScreen(...iso(x + 0.5, y + 0.5));
         const up = (type === BUILDING || type === ROCK || type === TUNNEL ? hgt[k] : 0) * LEVEL * z;
-        if (cx < -hw * 2 || cx > w + hw * 2 || cy < -hh * 2 || cy - up > h + hh * 2) continue;
-        // ground
-        let top;
-        if (type === ROAD || type === STOP) top = (x + y) % 2 ? "#5c6068" : "#585c64";
-        else if (type === ROCK || type === TUNNEL) top = "#8f9a7c";
-        else top = (x + y) % 2 ? "#86bb58" : "#80b553";
-        diamond(g, cx, cy, hw, hh, top);
-        if (type === STOP) {   // bus stop: a small sign
+        if (!visible(cx, cy, up)) continue;
+        if (type === STOP) {
           g.fillStyle = "#e9edf2"; g.fillRect(cx - 0.6 * z, cy - 9 * z, 1.2 * z, 9 * z);
           g.fillStyle = "#1f7a4d"; g.fillRect(cx - 2.5 * z, cy - 12 * z, 5 * z, 4 * z);
           if (night > .3) lit.push([cx, cy - 10 * z, 10 * z]);
@@ -193,7 +350,7 @@
           const rock = type !== BUILDING;
           const base = rock ? "#8a967a" : (hgt[k] >= 6 ? ["#8fb1c8", "#7f9db6", "#a3bfd1"][tint[k] % 3] : FACADES[tint[k]]);
           prism(g, cx, cy, hw, hh, up, rock ? "#97a585" : shade(base, 1.12), shade(base, 0.82), shade(base, 0.66));
-          if (!rock && night > .3) {          // lit windows
+          if (!rock && night > .3) {
             for (let l = 0; l < hgt[k]; l++) for (const side of [-1, 1]) {
               if (rnd(x * 7 + l, y * 3 + side, 9) < 0.45) lit.push([cx + side * hw * 0.5, cy + hh * 0.5 - (l + 0.5) * LEVEL * z, 2.2 * z]);
             }
@@ -205,6 +362,24 @@
     if (night > .3) {
       g.fillStyle = `rgba(255,214,120,${0.85 * night})`;
       for (const [lx, ly, r] of lit) g.fillRect(lx - r / 2, ly - r / 2, r, r);
+    }
+    drawPlaces(g, w, h);
+  }
+  // Place names on signs: termini and interchanges first, never overlapping
+  function drawPlaces(g, w, h) {
+    const fs = Math.max(8, Math.min(12, 5 + cam.z * 4));
+    g.font = `700 ${fs}px Silkscreen, ui-monospace, monospace`; g.textAlign = "center"; g.textBaseline = "middle";
+    const boxes = [];
+    for (const pl of world.labels) {
+      const [sx, sy] = toScreen(...iso(pl.pos[0] + 0.5, pl.pos[1] + 0.5));
+      const text = pl.name.toUpperCase(), tw = g.measureText(text).width + 10, th = fs + 7;
+      const bx = sx - tw / 2, by = sy - 18 * Math.max(0.7, cam.z) - th;
+      if (bx < 0 || by < 0 || bx + tw > w || by + th > h) continue;
+      if (boxes.some(b => bx < b[2] + 4 && bx + tw + 4 > b[0] && by < b[3] + 3 && by + th + 3 > b[1])) continue;
+      boxes.push([bx, by, bx + tw, by + th]);
+      g.fillStyle = "rgba(255,255,255,.9)"; g.fillRect(sx - 1, by + th, 2, 18 * Math.max(0.7, cam.z) - 4);   // post
+      g.fillStyle = pl.end ? "#1b2333" : "rgba(27,35,51,.86)"; g.fillRect(bx, by, tw, th);
+      g.fillStyle = pl.end ? "#ffe28a" : "#ffffff"; g.fillText(text, sx, by + th / 2 + 1);
     }
   }
   function diamond(g, cx, cy, hw, hh, fill) {
@@ -219,13 +394,15 @@
 
   // A bus as a small box, oriented by its bearing
   function drawBus(g, t, s, night) {
-    const z = cam.z, L = 0.9, Wd = 0.38, up = 7 * z;
+    const z = cam.z, L = 1.25, Wd = 0.5, up = 8 * z;
     const b = (s.b || 0) * Math.PI / 180, dx = Math.sin(b), dy = -Math.cos(b), px = -dy, py = dx;
     const corners = [[L / 2, Wd / 2], [L / 2, -Wd / 2], [-L / 2, -Wd / 2], [-L / 2, Wd / 2]]
       .map(([a, c]) => toScreen(...iso(s.gx + dx * a + px * c, s.gy + dy * a + py * c)));
     const topC = corners.map(([x, y]) => [x, y - up]);
     const col = t.color;
     g.save();
+    // shadow so the bus stands out from the street
+    g.fillStyle = "rgba(0,0,0,.28)"; g.beginPath(); corners.forEach((p, i) => i ? g.lineTo(p[0] + 2, p[1] + 2) : g.moveTo(p[0] + 2, p[1] + 2)); g.closePath(); g.fill();
     if (t.tun) g.globalAlpha = 0.5;
     else if (t.wait) g.globalAlpha = 0.7;
     // sides, back to front
@@ -249,11 +426,15 @@
     g.restore();
     // label
     const cx = topC.reduce((a, p) => a + p[0], 0) / 4, cy = Math.min(...topC.map(p => p[1])) - 4;
-    const fs = Math.max(9, Math.min(14, 6 + z * 4));
-    g.font = `700 ${fs}px Silkscreen, ui-monospace, monospace`; g.textAlign = "center"; g.textBaseline = "bottom";
-    g.lineWidth = 3; g.strokeStyle = "#1b2333"; g.strokeText(t.code, cx, cy); g.fillStyle = "#fff"; g.fillText(t.code, cx, cy);
+    const fs = Math.max(10, Math.min(15, 7 + z * 4));
+    g.font = `700 ${fs}px Silkscreen, ui-monospace, monospace`; g.textAlign = "center"; g.textBaseline = "middle";
+    const pw = g.measureText(t.code).width + 8, ph = fs + 4, py0 = cy - ph;
+    g.fillStyle = "#1b2333"; g.fillRect(cx - pw / 2 - 1, py0 - 1, pw + 2, ph + 2);
+    g.fillStyle = col; g.fillRect(cx - pw / 2, py0, pw, ph);
+    g.fillStyle = "#fff"; g.fillText(t.code, cx, py0 + ph / 2 + 1);
+    g.textBaseline = "bottom";
     if (t.queue) {        // speech bubble "!"
-      const bx = cx + fs, by = cy - fs * 1.2;
+      const bx = cx + pw / 2 + fs * 0.6, by = py0 - 2;
       g.fillStyle = "#ffb347"; g.strokeStyle = "#1b2333"; g.lineWidth = 2;
       g.beginPath(); g.arc(bx, by, fs * 0.7, 0, Math.PI * 2); g.fill(); g.stroke();
       g.fillStyle = "#1b2333"; g.textBaseline = "middle"; g.fillText("!", bx, by + 1);
@@ -293,6 +474,7 @@
     const key = lineCodes().filter(c => active.has(c)).map(c => c + ":" + (routes.get(c)?.pxy ? colorIdx(c) : "-")).join() + "|" + TUNNELS.length;
     if (key !== worldKey) {
       world = buildWorld(); worldKey = key; staticDirty = true; cam.fitted = false; shown.clear();
+      if (world) loadWater(world);
       if (world && cv.clientWidth) fit();
     }
     const note = host.querySelector(".gnote");
@@ -320,12 +502,10 @@
     const stat = (label, val, cls = "") => `<div class="gstat ${cls}"><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
     host.querySelector(".gstats").innerHTML =
       stat("BUSSER", String(targets.length)) +
-      stat("SNITT FORSINKELSE", `${avg >= 0 ? "+" : ""}${avg.toFixed(1).replace(".", ",")} MIN`, avg >= 3 ? "warn" : "") +
+      stat("SNITT FORSINK.", `${avg >= 0 ? "+" : ""}${avg.toFixed(1).replace(".", ",")} MIN`, avg >= 3 ? "warn" : "") +
       stat("I KØ", String(queue), queue ? "warn" : "") +
-      stat("I TUNNEL", String(tun), tun ? "tun" : "");
-    host.querySelector(".gbar-f").style.width = (pct ?? 0) + "%";
-    host.querySelector(".gbar-f").style.background = pct == null ? "#55627e" : pct >= 80 ? "#6ad36a" : pct >= 60 ? "#ffd04d" : "#ff6b5a";
-    host.querySelector(".gbar-v").textContent = pct == null ? "–" : pct + "%";
+      stat("I TUNNEL", String(tun), tun ? "tun" : "") +
+      `<div class="gstat"><b>${pct == null ? "–" : pct + "%"}</b><span>I RUTE</span><div class="gbar-t"><div class="gbar-f" style="width:${pct ?? 0}%;background:${pct == null ? "#55627e" : pct >= 80 ? "#6ad36a" : pct >= 60 ? "#ffd04d" : "#ff6b5a"}"></div></div></div>`;
     kick();
   }
 
