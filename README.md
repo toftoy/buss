@@ -47,3 +47,14 @@ a queue. Buses on lines you haven't chosen have no stop data, so they show "Sakt
 A bus standing still near a tunnel portal is treated as queueing, not as inside the tunnel, as long
 as its GPS position keeps jittering slightly (a live GPS); identical or missing reports still count
 as "probably in the tunnel".
+
+## Finished buses and next departures
+
+- A bus is hidden when its trip is finished (`vehicleStatus` COMPLETED, or it is standing at the
+  terminus it was heading for) and it has no next trip yet, or when it has not reported for 15 min.
+- "Neste avganger fra endeholdeplass" lists the next departures (90 min ahead) from the first stop of
+  each chosen line, from Entur's real-time timetables (`timetables` in the vehicle API). When Skyss
+  says which bus runs a trip (`vehicleId`), the row shows where that bus is now, e.g. still driving
+  its previous trip with expected arrival, or standing ready. A finished bus that already has its next
+  trip stays on the map as a hollow marker, "Venter · neste tur …".
+- The bus's own `inCongestion` flag counts as a queue (except at stops), alongside the speed rule.

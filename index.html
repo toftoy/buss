@@ -82,6 +82,19 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .alert .valid { margin-top: 4px; font-size: 11px; color: var(--muted); }
 .alert a { color: inherit; }
 .alerts-none { font-size: 12px; color: var(--muted); }
+.deps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.deps li.dep { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: start; padding: 8px 4px; border-top: 1px solid var(--line); }
+.deps li.dep.click { cursor: pointer; }
+.deps li.dep.click:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.deps .from { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deps .bus-info { font-size: 12px; color: var(--muted); }
+.deps .bus-info.ok { color: var(--accent); }
+.deps .when { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; }
+.deps .when small { display: block; font-weight: 600; font-size: 11px; color: var(--late); }
+.bus.wait .b { background: var(--panel); color: var(--c); border: 2px solid var(--c); }
+.nbus.wait .nb-dot { fill: var(--bg); stroke: var(--c); }
+.nbus.wait .nb-txt { fill: var(--c); }
+.meta.wait { color: var(--muted); font-style: italic; }
 label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .section-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
 #list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -183,6 +196,8 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
   <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> <span id="showAllText">Vis alle andre linjer også (grå)</span></label>
   <div class="section-label" id="alertsLabel">Avvik</div>
   <div class="alerts" id="alerts"><div class="alerts-none">Henter avvik …</div></div>
+  <div class="section-label" id="depLabel">Neste avganger fra endeholdeplass</div>
+  <ul class="deps" id="deps"><li class="alerts-none">Henter avganger …</li></ul>
   <div class="section-label" id="listLabel">På veien nå</div>
   <ul id="list"></ul>
   <div class="foot">Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
@@ -214,11 +229,27 @@ const TUNNEL_SPEED = 12.5;        // m/s (~45 km/h) used to estimate progress th
 const TUNNEL_QUIET_S = 40;        // no new position for this long near a portal => probably inside
 const TUNNEL_GRACE_M = 1500;      // after "should have come out" + this distance, stop guessing
 
-const VEHICLES_QUERY = `{ vehicles(codespaceId: "SKY") {
+const VEHICLES_QUERY_BASIC = `{ vehicles(codespaceId: "SKY") {
   vehicleId destinationName bearing delay lastUpdated
   line { lineRef publicCode lineName }
   location { latitude longitude }
 } }`;
+// Trip status, the trip itself and the bus's own congestion flag (fields from Entur's vehicle API schema)
+const VEHICLES_QUERY_FULL = `{ vehicles(codespaceId: "SKY") {
+  vehicleId destinationName originName bearing delay lastUpdated
+  vehicleStatus inCongestion
+  serviceJourney { id }
+  monitoredCall { order vehicleAtStop }
+  line { lineRef publicCode lineName }
+  location { latitude longitude }
+} }`;
+let VEHICLES_QUERY = VEHICLES_QUERY_FULL;
+// Real-time timetables per trip: expected times and, when known, which bus runs it
+const TIMETABLE_FIELDS = `serviceJourney { id } vehicleId vehicleStatus cancellation originName destinationName
+  calls { order aimedDepartureTime expectedDepartureTime actualDepartureTime aimedArrivalTime expectedArrivalTime actualArrivalTime stopPoint { name } }`;
+const TIMETABLES_MS = 60 * 1000;
+const GONE_MS = 15 * 60 * 1000;      // no report for this long: the bus is no longer in service
+const UPCOMING_MS = 90 * 60 * 1000;  // show departures this far ahead
 const LINE_QUERY = `query($id: ID!) { line(id: $id) {
   id publicCode
   journeyPatterns { id directionType
@@ -354,7 +385,7 @@ function nearestStop(code, p) {
 function motionOf(v, now, g) {
   if (g && !g.overdue) return null;
   const h = history.get(keyOf(v));
-  if (!h || h.track.length < 2) return null;
+  if (!h || h.track.length < 2) return v.inCongestion === true ? { state: "queue", flagged: true } : null;
   const last = h.track.at(-1);
   if (now - last.t > 60000) return null;               // no fresh reports: we can't tell
   let i = h.track.length - 1;
@@ -367,6 +398,7 @@ function motionOf(v, now, g) {
   const stop = nearestStop(v.line?.publicCode, last.p);
   const atStop = stop && stop.dist < AT_STOP_M;
   if (atStop && kmh < QUEUE_KMH) return { state: "stop", kmh, span, stop: stop.name };
+  if (v.inCongestion === true) return { state: "queue", kmh, span, flagged: true };
   if (kmh < QUEUE_KMH && span >= QUEUE_MIN_S) return stop ? { state: "queue", kmh, span } : { state: "slow", kmh, span };
   return { state: "moving", kmh, span };
 }
@@ -374,7 +406,8 @@ function motionText(m) {
   if (!m) return "";
   const k = Math.round(m.kmh);
   if (m.state === "stop") return `Ved holdeplass ${m.stop}`;
-  if (m.state === "queue") return `Trolig kø · ${k < 1 ? "står stille" : k + " km/t"} siste ${fmtAge(m.span * 1000)}`;
+  if (m.state === "queue" && m.kmh == null) return "Kø (meldt fra bussen)";
+  if (m.state === "queue") return `${m.flagged ? "Kø" : "Trolig kø"} · ${k < 1 ? "står stille" : k + " km/t"} siste ${fmtAge(m.span * 1000)}`;
   if (m.state === "slow") return `Sakte · ${k} km/t`;
   return `${k} km/t`;
 }
@@ -515,7 +548,7 @@ function locateMe() {
   }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
 }
 
-function iconFor(v, fav, stale, g, mo) {
+function iconFor(v, fav, stale, g, mo, trip) {
   const code = v.line?.publicCode ?? "?";
   const tun = g && !g.overdue;
   const bearing = tun ? g.heading : v.bearing;
@@ -524,7 +557,7 @@ function iconFor(v, fav, stale, g, mo) {
   return L.divIcon({
     className: "",
     iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2],
-    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
+    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip?.waiting ? "wait" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
       ${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
   });
 }
@@ -539,13 +572,14 @@ function popupFor(v, g, now) {
   const lastFix = h ? now - h.movedAt : now - Date.parse(v.lastUpdated);
   return `<b>${esc(v.line?.publicCode)}</b> mot ${esc(v.destinationName || "ukjent")}<br>
     ${g ? `<span style="color:var(--tunnel);font-weight:600">${esc(tunnelText(g))}</span><br>` : ""}
+    ${(() => { const t = tripInfo(v, now); return t.waiting ? `<i>${esc(waitText(t))}</i><br>` : t.next ? `Neste tur: ${esc(clock(t.next.expDep))} fra ${esc(t.next.origin)}<br>` : ""; })()}
     ${(() => { const mo = motionOf(v, now, g); return mo ? `<span${mo.state === "queue" ? ' style="color:var(--warn);font-weight:600"' : ""}>${esc(motionText(mo))}</span><br>` : ""; })()}
     ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
     ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<br><button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
 }
 function renderMap(now) {
   const seen = new Set();
-  for (const v of vehicles.values()) {
+  for (const v of liveVehicles(now)) {
     if (!v.location) continue;
     const code = v.line?.publicCode;
     const fav = isMine(code);
@@ -557,7 +591,7 @@ function renderMap(now) {
     let m = markers.get(key);
     if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
     else m.setLatLng(pos);
-    m.setIcon(iconFor(v, fav, stale, g, motionOf(v, now, g)));
+    m.setIcon(iconFor(v, fav, stale, g, motionOf(v, now, g), tripInfo(v, now)));
     if (m.getPopup()) m.setPopupContent(popupFor(v, g, now)); else m.bindPopup(popupFor(v, g, now));
   }
   for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
@@ -876,9 +910,9 @@ function drawBuses(g, now) {
   if (!g || !net) return;
   g.textContent = "";
   for (const L of net.lines) {
-    for (const v of vehicles.values()) {
+    for (const v of liveVehicles(now)) {
       if (v.line?.publicCode !== L.code || !v.location) continue;
-      const gs = tunnelGuess(v, now);
+      const gs = tunnelGuess(v, now), trip = tripInfo(v, now);
       const pr = project(L.route, displayPos(v, gs));
       if (pr.dist > 400) continue;
       const f = stopIndexAt(L.route, pr.d), i = Math.floor(f), fr = f - i, last = L.quayToSeq.length - 1;
@@ -889,7 +923,7 @@ function drawBuses(g, now) {
       const tun = gs && !gs.overdue;
       const stale = !gs && isStale(v, now);
       const mo = motionOf(v, now, gs);
-      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""} ${mo?.state === "queue" ? "queue" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
+      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip.waiting ? "wait" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
       el("path", { d: "M0 -15 L6 -6 L-6 -6 Z", class: "nb-arrow", transform: `rotate(${(ang + 90).toFixed(0)})` }, grp);
       el("circle", { r: 9, class: "nb-dot" }, grp);
       const tx = el("text", { class: "nb-txt", y: 3.6 }, grp); tx.textContent = L.code;
@@ -944,7 +978,7 @@ function renderChips() {
   const el = document.getElementById("chips");
   el.textContent = "";
   for (const code of lineCodes()) {
-    const n = [...vehicles.values()].filter(v => v.line?.publicCode === code).length;
+    const n = liveVehicles(Date.now()).filter(v => v.line?.publicCode === code).length;
     const grp = document.createElement("span");
     grp.className = "chipgrp"; grp.style.setProperty("--c", colorFor(code));
     const b = document.createElement("button");
@@ -964,12 +998,12 @@ function renderChips() {
   if (!myLines.length) { const p = document.createElement("span"); p.className = "hint"; p.textContent = "Ingen linjer valgt. Legg til en under."; el.appendChild(p); }
   // Suggestions: lines in traffic right now that are not already chosen
   const inTraffic = new Map();
-  for (const v of vehicles.values()) { const c = v.line?.publicCode; if (c) inTraffic.set(c, (inTraffic.get(c) || 0) + 1); }
+  for (const v of liveVehicles(Date.now())) { const c = v.line?.publicCode; if (c) inTraffic.set(c, (inTraffic.get(c) || 0) + 1); }
   const dl = document.getElementById("lineOptions"); dl.textContent = "";
   for (const c of [...inTraffic.keys()].filter(c => !isMine(c)).sort(byCode)) {
     const o = document.createElement("option"); o.value = c; o.label = `${inTraffic.get(c)} i trafikk`; dl.appendChild(o);
   }
-  const others = [...vehicles.values()].filter(v => !isMine(v.line?.publicCode)).length;
+  const others = liveVehicles(Date.now()).filter(v => !isMine(v.line?.publicCode)).length;
   document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
   document.getElementById("resetLines").hidden = lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
 }
@@ -977,7 +1011,7 @@ function saveLines() {
   store.set("bb.lines", myLines); store.set("bb.active", [...active]);
   // Fetch deviation messages again when the set of lines changes
   const k = lineCodes().join();
-  if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); }
+  if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); loadTimetables(); }
 }
 function addLine(raw) {
   const code = String(raw || "").trim().toUpperCase();
@@ -1003,7 +1037,7 @@ function removeLine(code) {
 function renderList(now) {
   const list = document.getElementById("list");
   list.textContent = "";
-  const favs = [...vehicles.values()]
+  const favs = liveVehicles(now)
     .filter(v => isMine(v.line?.publicCode) && active.has(v.line.publicCode) && v.location)
     .sort((a, b) => byCode(a.line.publicCode, b.line.publicCode) || String(a.destinationName).localeCompare(b.destinationName, "nb"));
   document.getElementById("listLabel").textContent = `På veien nå · ${favs.length}`;
@@ -1013,13 +1047,13 @@ function renderList(now) {
     list.appendChild(li);
   }
   for (const v of favs) {
-    const d = delayInfo(v.delay), g = tunnelGuess(v, now), mo = motionOf(v, now, g);
+    const d = delayInfo(v.delay), g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now);
     const h = history.get(keyOf(v));
     const tun = g && !g.overdue;
     const li = document.createElement("li"); li.tabIndex = 0;
     li.innerHTML = `<div class="badge ${tun ? "tun" : ""}" style="--c:${colorFor(v.line.publicCode)}">${esc(v.line.publicCode)}</div>
       <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
-      <div class="meta ${g ? "tun" : mo?.state === "queue" ? "queue" : ""}">${g ? esc(tunnelText(g)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
+      <div class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" ? "queue" : ""}">${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
       <div class="delay ${d.cls}">${esc(d.text)}</div>`;
     li.onclick = () => focusVehicle(keyOf(v));
     li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); } };
@@ -1047,7 +1081,9 @@ function setView(next) {
 
 function render() {
   const now = Date.now();
+  liveCache.t = 0;
   renderChips();
+  renderDepartures(now);
   const favs = renderList(now);
   renderMap(now);
   if (view === "diagram") renderDiagram(now);
@@ -1074,7 +1110,10 @@ async function poll() {
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const json = await res.json();
-    if (json.errors?.length) throw new Error(json.errors[0].message);
+    if (json.errors?.length && !json.data?.vehicles) {
+      if (VEHICLES_QUERY !== VEHICLES_QUERY_BASIC) { VEHICLES_QUERY = VEHICLES_QUERY_BASIC; inflight = false; return poll(); }
+      throw new Error(json.errors[0].message);
+    }
     const now = Date.now(), fresh = new Set();
     for (const v of json.data?.vehicles ?? []) {
       if (!v.location) continue;
@@ -1097,7 +1136,8 @@ async function poll() {
     }
     for (const code of lineCodes()) if (active.has(code)) loadRoute(code);
     render();
-    setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${fresh.size} busser i trafikk`, "ok");
+    const inService = [...vehicles.values()].filter(v => !tripInfo(v, now).hidden).length;
+    setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${inService} busser i trafikk`, "ok");
   } catch (e) {
     setStatus(`Fikk ikke hentet posisjoner (${e.message}). Prøver igjen om litt.`, "err");
   } finally {
@@ -1199,10 +1239,142 @@ function renderAlerts() {
   }
 }
 
+// ---------- Trips: finished buses and next departures ----------
+let etByLine = new Map();            // code -> [journey]
+let nextTripByVehicle = new Map();   // vehicleId -> earliest upcoming journey
+let curTripByVehicle = new Map();    // vehicleId -> journey in progress
+let etError = null, etLoaded = false;
+const tOf = x => { const t = Date.parse(x); return isNaN(t) ? null : t; };
+const clock = t => new Date(t).toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" });
+function toJourney(code, j) {
+  const calls = [...(j.calls || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  if (!calls.length) return null;
+  const first = calls[0], last = calls.at(-1);
+  return {
+    code, sj: j.serviceJourney?.id, vehicleId: j.vehicleId || null, status: j.vehicleStatus, cancelled: !!j.cancellation,
+    origin: j.originName || first.stopPoint?.name || "", dest: j.destinationName || last.stopPoint?.name || "",
+    aimedDep: tOf(first.aimedDepartureTime), expDep: tOf(first.expectedDepartureTime) ?? tOf(first.aimedDepartureTime),
+    started: !!first.actualDepartureTime || calls.some(c => c.actualArrivalTime || c.actualDepartureTime),
+    finished: !!last.actualArrivalTime || j.vehicleStatus === "COMPLETED",
+    expArr: tOf(last.expectedArrivalTime) ?? tOf(last.aimedArrivalTime)
+  };
+}
+async function loadTimetables() {
+  const codes = lineCodes().filter(c => active.has(c));
+  if (!codes.length) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); return; }
+  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
+  const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "SKY", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
+  try {
+    const res = await fetch(VEHICLES_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+      body: JSON.stringify({ query })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
+    const next = new Map();
+    codes.forEach((c, i) => next.set(c, (json.data?.[`t${i}`] || []).map(j => toJourney(c, j)).filter(Boolean)));
+    etByLine = next; etError = null;
+  } catch (e) { etError = e.message; }
+  etLoaded = true;
+  indexTrips();
+  render();
+}
+function indexTrips() {
+  const now = Date.now();
+  nextTripByVehicle = new Map(); curTripByVehicle = new Map();
+  for (const list of etByLine.values()) for (const j of list) {
+    if (!j.vehicleId || j.cancelled) continue;
+    if (j.started && !j.finished) curTripByVehicle.set(j.vehicleId, j);
+    if (!j.started && j.expDep != null && j.expDep > now - 60000) {
+      const cur = nextTripByVehicle.get(j.vehicleId);
+      if (!cur || j.expDep < cur.expDep) nextTripByVehicle.set(j.vehicleId, j);
+    }
+  }
+}
+// Has the bus arrived at the terminus it was heading for?
+function atTerminus(v) {
+  const r = routes.get(v.line?.publicCode);
+  if (!r?.quays || !v.location) return false;
+  const dest = norm(v.destinationName); if (!dest) return false;
+  for (const q of [r.quays[0], r.quays.at(-1)]) {
+    const n = norm(q.name);
+    if (n && (n.startsWith(dest) || dest.startsWith(n)) && dist(posOf(v), q.pos) < 150) return true;
+  }
+  return false;
+}
+// hidden: finished or gone, with no next trip. waiting: finished but already given its next trip.
+function tripInfo(v, now) {
+  const h = history.get(keyOf(v));
+  const lastRep = h?.lastUpd ?? Date.parse(v.lastUpdated);
+  let next = v.vehicleId ? nextTripByVehicle.get(v.vehicleId) : null;
+  if (next && v.serviceJourney?.id && next.sj === v.serviceJourney.id) next = null;
+  if (next && next.expDep > now + UPCOMING_MS) next = null;
+  const g = tunnelGuess(v, now);
+  if (g && !g.overdue) return { hidden: false, next };
+  const gone = now - lastRep > GONE_MS;
+  const done = v.vehicleStatus === "COMPLETED" || v.vehicleStatus === "CANCELLED" || atTerminus(v);
+  const preDeparture = v.vehicleStatus === "ASSIGNED" || v.vehicleStatus === "AT_ORIGIN";
+  if ((gone || done) && !next) return { hidden: true };
+  if (gone || done || preDeparture) return { hidden: false, waiting: true, next };
+  return { hidden: false, next };
+}
+function waitText(t) {
+  if (t.next) return `Venter · neste tur ${clock(t.next.expDep)} fra ${t.next.origin}`;
+  return "Klar for avgang";
+}
+let liveCache = { t: 0, list: [] };
+function liveVehicles(now) {
+  if (liveCache.t !== now) liveCache = { t: now, list: [...vehicles.values()].filter(v => !tripInfo(v, now).hidden) };
+  return liveCache.list;
+}
+function renderDepartures(now) {
+  const host = document.getElementById("deps");
+  host.textContent = "";
+  const codes = lineCodes().filter(c => active.has(c));
+  const msg = text => { const li = document.createElement("li"); li.className = "alerts-none"; li.textContent = text; host.appendChild(li); };
+  if (etError) { msg(`Fikk ikke hentet avganger (${etError}). Prøver igjen om litt.`); return; }
+  if (!etLoaded) { msg("Henter avganger …"); return; }
+  const rows = [];
+  for (const code of codes) {
+    const byOrigin = new Map();
+    for (const j of (etByLine.get(code) || []).filter(j => !j.started && !j.cancelled && j.expDep != null && j.expDep > now - 60000 && j.expDep < now + UPCOMING_MS).sort((a, b) => a.expDep - b.expDep)) {
+      const k = norm(j.origin); if (!byOrigin.has(k)) byOrigin.set(k, []);
+      if (byOrigin.get(k).length < 2) byOrigin.get(k).push(j);
+    }
+    for (const list of byOrigin.values()) rows.push(...list);
+  }
+  rows.sort((a, b) => a.expDep - b.expDep);
+  document.getElementById("depLabel").textContent = "Neste avganger fra endeholdeplass";
+  if (!rows.length) { msg(codes.length ? "Ingen avganger fra endeholdeplass de neste 90 minuttene." : "Velg en linje for å se avganger."); return; }
+  for (const j of rows) {
+    const li = document.createElement("li"); li.className = "dep";
+    const bus = j.vehicleId ? [...vehicles.values()].find(v => v.vehicleId === j.vehicleId) : null;
+    let info, ok = false;
+    if (!j.vehicleId) info = "Ingen buss tildelt ennå";
+    else if (!bus) info = `Buss ${j.vehicleId} er tildelt, men ikke synlig nå`;
+    else {
+      const cur = curTripByVehicle.get(j.vehicleId);
+      const t = tripInfo(bus, now);
+      if (cur && cur.sj !== j.sj) info = `Buss ${j.vehicleId} kjører nå mot ${cur.dest}${cur.expArr ? `, fremme ${clock(cur.expArr)}` : ""}`;
+      else if (t.waiting) { info = `Buss ${j.vehicleId} står klar`; ok = true; }
+      else info = `Buss ${j.vehicleId} kjører nå mot ${bus.destinationName || "ukjent"}`;
+    }
+    const late = j.aimedDep != null && j.expDep - j.aimedDep >= 60000;
+    li.innerHTML = `<div class="badge" style="--c:${colorFor(j.code)}">${esc(j.code)}</div>
+      <div style="min-width:0"><div class="from">fra ${esc(j.origin)}</div><div class="bus-info ${ok ? "ok" : ""}">mot ${esc(j.dest)} · ${esc(info)}</div></div>
+      <div class="when">${esc(clock(j.aimedDep ?? j.expDep))}${late ? `<small>ca. ${esc(clock(j.expDep))}</small>` : ""}</div>`;
+    if (bus && !tripInfo(bus, now).hidden) { li.classList.add("click"); li.tabIndex = 0; li.onclick = () => focusVehicle(keyOf(bus)); li.onkeydown = e => { if (e.key === "Enter") focusVehicle(keyOf(bus)); }; }
+    host.appendChild(li);
+  }
+}
+
 setView(view);
-poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); });
+poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); loadTimetables(); });
 setInterval(poll, POLL_MS);
 setInterval(() => { if (!document.hidden) loadSituations(); }, SITUATIONS_MS);
+setInterval(() => { if (!document.hidden) loadTimetables(); }, TIMETABLES_MS);
 </script>
 </body>
 </html>
