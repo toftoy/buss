@@ -103,3 +103,10 @@ age and fuel are in Entur's vehicle register, which is not open.
   and follows you while it is on.
 
 Both files load only the first time the view is opened.
+
+## Route variants
+
+A line can have several route variants (line 26 runs both along Sandviken and through
+Fløyfjellstunnelen). The longest outbound variant is the main route used by the line map; all
+variants count for which tunnels a line uses, for stops (queue vs. at a stop), for termini, and
+for the route lines drawn on the map, in 3D and in the game.

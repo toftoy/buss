@@ -84,7 +84,7 @@
   // ---------- World ----------
   function buildWorld() {
     const codes = lineCodes().filter(c => active.has(c));
-    const rs = codes.map(c => routes.get(c)).filter(r => r?.pxy?.length > 1);
+    const rs = codes.flatMap(c => allPatterns(routes.get(c))).filter(r => r?.pxy?.length > 1);
     if (!rs.length) return null;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of rs) for (const [x, y] of r.pxy) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -145,7 +145,8 @@
     // Route lines in their colours (drawn on the roads) and place names for termini and interchanges
     const lines = [], places = new Map();
     for (const code of codes) {
-      const r = routes.get(code); if (!r?.pxy) continue;
+      const main = routes.get(code); if (!main?.pxy) continue;
+      for (const r of allPatterns(main)) {
       const pts = [];
       for (let i = 0; i < r.pxy.length; i++) {
         const tun = (r.tunnels || []).some(t => r.cum[i] > t.d0 && r.cum[i] < t.d1);
@@ -158,6 +159,7 @@
         const pl = places.get(key); pl.lines.add(code);
         if (i === 0 || i === r.quays.length - 1) pl.end = true;
       });
+      }
     }
     const labels = [...places.values()].filter(p => p.end || p.lines.size > 1)
       .sort((a, b) => (b.end - a.end) || (b.lines.size - a.lines.size));

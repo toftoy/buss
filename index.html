@@ -405,7 +405,7 @@ function tunnelGuess(v, now) {
     for (const path of t.oneway ? [t.pts] : [t.pts, [...t.pts].reverse()]) {
       const P = path[0], dP = dist(pos, P);
       if (dP > t.radius || (best && dP >= best.dP)) continue;
-      if (lineRoute?.tunnels && !lineRoute.tunnels.some(x => x.name === t.name)) continue;   // its line doesn't use this tunnel
+      if (lineRoute?.tunnelNames && !lineRoute.tunnelNames.has(t.name)) continue;   // no variant of its line uses this tunnel
       const inward = bearingOf(P, alongPath(path, Math.min(150, t.length / 2)).p);
       if (heading != null && angleDiff(heading, inward) > 65) continue;
       best = { t, path, dP };
@@ -474,7 +474,7 @@ async function loadTunnels() {
 }
 function setTunnels(list) {
   TUNNELS = list;
-  for (const r of routes.values()) if (r.quays) r.tunnels = routeTunnels(r);
+  for (const r of routes.values()) if (r.quays) { for (const p of allPatterns(r)) p.tunnels = routeTunnels(p); r.tunnelNames = tunnelNamesOf(r); }
   netKey = "";            // redraw the line map with the new tunnel stretches
   drawTunnels();
   render();
@@ -489,8 +489,8 @@ const DELAY_HISTORY_MS = 60 * 60 * 1000;
 const SPEED_WINDOW_MS = 2 * 60 * 1000;
 const QUEUE_KMH = 8, QUEUE_MIN_S = 60, AT_STOP_M = 50;
 function nearestStop(code, p) {
-  const own = routes.get(code)?.quays;
-  const pools = own ? [own] : [...routes.values()].map(r => r.quays).filter(Boolean);
+  const own = allPatterns(routes.get(code)).map(p => p.quays);
+  const pools = own.length ? own : [...routes.values()].flatMap(r => allPatterns(r).map(p => p.quays));
   if (!pools.length) return null;
   let best = null;
   for (const qs of pools) for (const q of qs) { const d = dist(p, q.pos); if (!best || d < best.dist) best = { name: q.name, dist: d }; }
@@ -528,12 +528,30 @@ function motionText(m) {
 const isStale = (v, now) => now - (history.get(keyOf(v))?.lastUpd ?? Date.parse(v.lastUpdated)) > STALE_MS;
 
 // ---------- Routes (for the line diagram and route lines on the map) ----------
+// A line can have several route variants (e.g. line 26 both along Sandviken and through
+// Fløyfjellstunnelen). The longest outbound one is the main route (used by the line map);
+// the others are kept as variants and count for tunnels, stops, termini and the drawn route lines.
 function buildRoute(code, line) {
   const pats = (line?.journeyPatterns || []).filter(p => p.quays?.length > 1);
   if (!pats.length) return { error: "Fant ingen stopp for linjen." };
   const pick = list => list.reduce((a, b) => (b.quays.length > a.quays.length ? b : a));
   const outbound = pats.filter(p => p.directionType === "outbound");
-  const pat = pick(outbound.length ? outbound : pats);
+  const main = buildPattern(code, pick(outbound.length ? outbound : pats));
+  const sig = p => p.quays.map(q => q.stopPlace?.id || norm(q.name)).join(">");
+  const seen = new Set([sig(pick(outbound.length ? outbound : pats))]);
+  main.variants = [];
+  for (const p of [...pats].sort((a, b) => b.quays.length - a.quays.length)) {
+    const sg = sig(p), rev = sg.split(">").reverse().join(">");
+    if (seen.has(sg) || seen.has(rev)) continue;
+    seen.add(sg);
+    if (main.variants.length < 12) main.variants.push(buildPattern(code, p));
+  }
+  main.tunnelNames = tunnelNamesOf(main);
+  return main;
+}
+const allPatterns = r => r?.quays ? [r, ...(r.variants || [])] : [];
+const tunnelNamesOf = r => new Set(allPatterns(r).flatMap(p => (p.tunnels || []).map(t => t.name)));
+function buildPattern(code, pat) {
   const quays = pat.quays.filter(q => q.latitude != null).map(q => ({ name: q.name, pos: [q.latitude, q.longitude], sp: q.stopPlace?.id, spName: q.stopPlace?.name }));
   let poly = pat.pointsOnLink?.points ? decodePolyline(pat.pointsOnLink.points) : [];
   const shaped = poly.length >= 2;      // true road geometry (not just straight lines between stops)
@@ -779,7 +797,7 @@ function renderMap(now) {
     const r = routes.get(code);
     if (!active.has(code) || !r?.poly || routeLayers.has(code)) continue;
     const color = getComputedStyle(document.documentElement).getPropertyValue(`--c${colorIdx(code)}`).trim();
-    const layer = L.polyline(r.poly, { color, weight: 3, opacity: .35, interactive: false }).addTo(map);
+    const layer = L.polyline(allPatterns(r).map(p => p.poly), { color, weight: 3, opacity: .35, interactive: false }).addTo(map);
     layer._bbColor = colorIdx(code);
     routeLayers.set(code, layer);
   }
@@ -1522,7 +1540,7 @@ function atTerminus(v) {
   const r = routes.get(v.line?.publicCode);
   if (!r?.quays || !v.location) return false;
   const dest = norm(v.destinationName); if (!dest) return false;
-  for (const q of [r.quays[0], r.quays.at(-1)]) {
+  for (const q of allPatterns(r).flatMap(p => [p.quays[0], p.quays.at(-1)])) {
     const n = norm(q.name);
     if (n && (n.startsWith(dest) || dest.startsWith(n)) && dist(posOf(v), q.pos) < 150) return true;
   }

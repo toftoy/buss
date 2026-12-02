@@ -356,7 +356,7 @@
     const routeFeatures = [];
     for (const code of lineCodes().filter(c => active.has(c))) {
       const r = routes.get(code);
-      if (r?.poly?.length > 1) routeFeatures.push({ type: "Feature", properties: { color: cssColor(code) }, geometry: { type: "LineString", coordinates: r.poly.map(([la, lo]) => [lo, la]) } });
+      for (const p of allPatterns(r)) if (p.poly?.length > 1) routeFeatures.push({ type: "Feature", properties: { color: cssColor(code) }, geometry: { type: "LineString", coordinates: p.poly.map(([la, lo]) => [lo, la]) } });
     }
     map3.getSource("routes3d")?.setData({ type: "FeatureCollection", features: routeFeatures });
     targets = [];
