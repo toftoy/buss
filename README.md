@@ -20,11 +20,13 @@ No API key is needed.
 
 ## Tunnels
 
-GPS doesn't work in tunnels, so a bus in Fløyfjellstunnelen stops reporting new positions.
-When a bus's last position is near a tunnel portal, it was heading into the tunnel, and no new
-position has arrived for 40 s, the page marks it as "trolig i tunnelen" (dashed marker) and
-estimates its position from time at ~45 km/h. Portal coordinates are approximate: adjust
-`TUNNELS` at the top of the script if detection misfires.
+GPS doesn't work in tunnels. Buses keep sending reports, but with the position frozen where GPS
+was lost. When a bus's position hasn't changed for 40 s within 300 m of a tunnel portal, heading
+in, the page marks it as "trolig i tunnelen" (dashed marker) and moves it along the tunnel at
+~45 km/h. Tunnel geometry (all road tunnels over 200 m in the Skyss area) is fetched from
+OpenStreetMap (Overpass) by the browser and cached for a week; if that fails, an approximate
+Fløyfjellstunnelen with a 650 m margin is used. Buses that report congestion themselves, and buses
+that have finished or not yet started a trip, are never counted as in a tunnel.
 
 ## Deviation messages
 
@@ -44,9 +46,10 @@ slower than 8 km/h for at least a minute, more than 50 m from any stop on its li
 "Trolig kø" (amber ring). Standing at a stop shows "Ved holdeplass …" instead and is not counted as
 a queue. Buses on lines you haven't chosen have no stop data, so they show "Sakte" rather than kø.
 
-A bus standing still near a tunnel portal is treated as queueing, not as inside the tunnel, as long
-as its GPS position keeps jittering slightly (a live GPS); identical or missing reports still count
-as "probably in the tunnel".
+A bus whose position has not changed for 40 s near a tunnel portal, heading in, counts as
+"probably in the tunnel", even if it keeps sending reports (seen on a real bus in
+Fløyfjellstunnelen: reports kept coming with the position frozen at the portal). Only if the bus
+itself reports congestion (`inCongestion`) is it treated as queueing instead.
 
 ## Finished buses and next departures
 

@@ -249,11 +249,17 @@ const CLIENT_NAME = "privat-bergen-bussmap";
 const POLL_MS = 10000;
 const STALE_MS = 3 * 60 * 1000;
 
-// Tunnels without GPS coverage. Portal positions are approximate: adjust if detection misfires.
-// a = south portal (Kalfaret/Mulen), b = north portal (Sandviken).
-const TUNNELS = [
-  { name: "Fløyfjellstunnelen", a: [60.3855, 5.3437], b: [60.4172, 5.3290], length: 3800, radius: 450 }
+// Tunnels without GPS coverage. Real geometry (all road tunnels over 200 m in the Skyss area) is
+// fetched from OpenStreetMap by the browser and cached for a week. Until then, or if that fails,
+// an approximate Fløyfjellstunnelen with a wide margin is used.
+// Each tunnel: { name, pts: [[lat, lon], ...], length (m), oneway, radius (m around a portal) }
+const FALLBACK_TUNNELS = [
+  { name: "Fløyfjellstunnelen", pts: [[60.3855, 5.3437], [60.4172, 5.3290]], length: 3800, oneway: false, radius: 650, approx: true }
 ];
+let TUNNELS = FALLBACK_TUNNELS;
+const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const TUNNEL_CACHE_KEY = "bb.tunnels.v1", TUNNEL_CACHE_MS = 7 * 24 * 3600 * 1000;
+const TUNNEL_MIN_M = 200, PORTAL_RADIUS = 300;
 const TUNNEL_SPEED = 12.5;        // m/s (~45 km/h) used to estimate progress through the tunnel
 const TUNNEL_QUIET_S = 40;        // no new position for this long near a portal => probably inside
 const TUNNEL_GRACE_M = 1500;      // after "should have come out" + this distance, stop guessing
@@ -377,24 +383,91 @@ function tunnelGuess(v, now) {
   if (!h || !v.location) return null;
   const quiet = (now - h.movedAt) / 1000;
   if (quiet < TUNNEL_QUIET_S) return null;
-  // GPS still alive (positions jitter a few metres while standing): it is queueing, not in the tunnel
-  if (h.track?.some(x => x.t > h.movedAt && dist(x.p, h.pos) > 0.5)) return null;
+  // The bus itself reports congestion: it is queueing at the portal, not inside the tunnel.
+  // (Buses keep sending reports inside the tunnel, with the position frozen where GPS was lost.)
+  if (v.inCongestion === true) return null;
+  // A bus that has finished its trip or waits to start one is parked, not in a tunnel
+  if (["COMPLETED", "CANCELLED", "ASSIGNED", "AT_ORIGIN"].includes(v.vehicleStatus) || atTerminus(v)) return null;
   const pos = posOf(v);
   let heading = typeof v.bearing === "number" && !isNaN(v.bearing) ? v.bearing : null;
   if (heading == null && h.prevPos && dist(h.prevPos, pos) > 30) heading = bearingOf(h.prevPos, pos);
+  let best = null;
   for (const t of TUNNELS) {
-    for (const [P, Q] of [[t.a, t.b], [t.b, t.a]]) {
-      const dP = dist(pos, P);
-      if (dP > t.radius) continue;
-      if (heading != null && angleDiff(heading, bearingOf(P, Q)) > 65) continue;
-      const travelled = quiet * TUNNEL_SPEED - dP;
-      if (travelled > t.length + TUNNEL_GRACE_M) return { tunnel: t, overdue: true, quiet };
-      const progress = Math.min(1, Math.max(0, travelled / t.length));
-      const est = lerp(P, Q, progress);
-      return { tunnel: t, progress, est, quiet, overdue: false, heading: bearingOf(P, Q) };
+    for (const path of t.oneway ? [t.pts] : [t.pts, [...t.pts].reverse()]) {
+      const P = path[0], dP = dist(pos, P);
+      if (dP > t.radius || (best && dP >= best.dP)) continue;
+      const inward = bearingOf(P, alongPath(path, Math.min(150, t.length / 2)).p);
+      if (heading != null && angleDiff(heading, inward) > 65) continue;
+      best = { t, path, dP };
     }
   }
-  return null;
+  if (!best) return null;
+  const { t, path, dP } = best;
+  const travelled = quiet * TUNNEL_SPEED - dP;
+  if (travelled > t.length + TUNNEL_GRACE_M) return { tunnel: t, overdue: true, quiet };
+  const progress = Math.min(1, Math.max(0, travelled / t.length));
+  const at = alongPath(path, progress * t.length);
+  return { tunnel: t, progress, est: at.p, quiet, overdue: false, heading: at.bearing };
+}
+// Point (and direction) a given distance along a [lat, lon] path
+function alongPath(path, m) {
+  for (let i = 1; i < path.length; i++) {
+    const L = dist(path[i - 1], path[i]);
+    if (m <= L || i === path.length - 1) return { p: lerp(path[i - 1], path[i], L ? Math.min(1, Math.max(0, m / L)) : 0), bearing: bearingOf(path[i - 1], path[i]) };
+    m -= L;
+  }
+  return { p: path[0], bearing: 0 };
+}
+const pathLen = path => path.reduce((a, p, i) => i ? a + dist(path[i - 1], p) : 0, 0);
+
+// Fetch real tunnel geometry from OpenStreetMap (cached)
+function tunnelsFromOsm(json) {
+  const ways = (json.elements || []).filter(e => e.type === "way" && e.geometry?.length > 1 && e.nodes?.length === e.geometry.length);
+  // Join connected ways with the same name (and one-way flag) into one tunnel tube
+  const byEnd = new Map(), used = new Set(), out = [];
+  const keyOf = w => `${w.tags?.name || ""}|${w.tags?.oneway === "yes" ? 1 : 0}`;
+  for (const w of ways) { const k = keyOf(w) + "|" + w.nodes[0]; if (!byEnd.has(k)) byEnd.set(k, []); byEnd.get(k).push(w); }
+  for (const w of ways) {
+    if (used.has(w.id)) continue;
+    used.add(w.id);
+    let nodes = [...w.nodes], pts = w.geometry.map(g => [g.lat, g.lon]);
+    for (let guard = 0; guard < 50; guard++) {   // extend forward
+      const nx = (byEnd.get(keyOf(w) + "|" + nodes.at(-1)) || []).find(x => !used.has(x.id));
+      if (!nx) break;
+      used.add(nx.id); nodes.push(...nx.nodes.slice(1)); pts.push(...nx.geometry.slice(1).map(g => [g.lat, g.lon]));
+    }
+    for (let guard = 0; guard < 50; guard++) {   // extend backward
+      const pv = ways.find(x => !used.has(x.id) && keyOf(x) === keyOf(w) && x.nodes.at(-1) === nodes[0]);
+      if (!pv) break;
+      used.add(pv.id); nodes = [...pv.nodes.slice(0, -1), ...nodes]; pts = [...pv.geometry.slice(0, -1).map(g => [g.lat, g.lon]), ...pts];
+    }
+    const length = pathLen(pts);
+    if (length < TUNNEL_MIN_M) continue;
+    out.push({ name: w.tags?.name || "tunnel", pts: pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]), length: Math.round(length), oneway: w.tags?.oneway === "yes", radius: PORTAL_RADIUS });
+  }
+  return out;
+}
+async function loadTunnels() {
+  const cached = store.get(TUNNEL_CACHE_KEY, null);
+  if (cached?.list?.length && Date.now() - cached.t < TUNNEL_CACHE_MS) { setTunnels(cached.list); return; }
+  const q = `[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|busway)$"]["tunnel"="yes"](60.15,4.90,60.75,5.70);out geom;`;
+  try {
+    const res = await fetch(OVERPASS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const list = tunnelsFromOsm(await res.json());
+    if (!list.length) throw new Error("ingen tunneler");
+    store.set(TUNNEL_CACHE_KEY, { t: Date.now(), list });
+    setTunnels(list);
+  } catch (e) {
+    if (cached?.list?.length) setTunnels(cached.list);   // stale cache beats the rough fallback
+  }
+}
+function setTunnels(list) {
+  TUNNELS = list;
+  for (const r of routes.values()) if (r.quays) r.tunnels = routeTunnels(r);
+  netKey = "";            // redraw the line map with the new tunnel stretches
+  drawTunnels();
+  render();
 }
 function displayPos(v, g) { return g && !g.overdue ? g.est : posOf(v); }
 
@@ -460,13 +533,21 @@ function buildRoute(code, line) {
   let seg = 0;
   for (const q of quays) { const pr = project(route, q.pos, seg); q.d = pr.d; seg = pr.seg; }
   for (let i = 1; i < quays.length; i++) if (quays[i].d < quays[i - 1].d) quays[i].d = quays[i - 1].d;
-  // Which gaps between stops run through a tunnel
-  route.tunnels = [];
-  for (const t of TUNNELS) {
-    const A = project(route, t.a, 0), B = project(route, t.b, 0);
-    if (A.dist < t.radius && B.dist < t.radius) route.tunnels.push({ name: t.name, d0: Math.min(A.d, B.d), d1: Math.max(A.d, B.d) });
-  }
+  route.tunnels = routeTunnels(route);
   return route;
+}
+// Which stretches of a route run through a tunnel (both portals close to the route)
+function routeTunnels(route) {
+  const out = [];
+  for (const t of TUNNELS) {
+    const tol = t.approx ? t.radius : 80;
+    const A = project(route, t.pts[0], 0), B = project(route, t.pts.at(-1), 0);
+    if (A.dist > tol || B.dist > tol || Math.abs(A.d - B.d) < t.length * 0.5) continue;
+    const r = { name: t.name, d0: Math.min(A.d, B.d), d1: Math.max(A.d, B.d) };
+    const same = out.find(o => o.name === r.name && o.d0 < r.d1 && r.d0 < o.d1);   // the other tube
+    if (same) { same.d0 = Math.min(same.d0, r.d0); same.d1 = Math.max(same.d1, r.d1); } else out.push(r);
+  }
+  return out;
 }
 function project(route, p, fromSeg = 0) {
   const [px, py] = xy(p); let best = { dist: Infinity, d: 0, seg: 0 };
@@ -529,10 +610,19 @@ async function loadRoute(code) {
 // ---------- Map ----------
 const map = L.map("map", { zoomControl: true }).setView([60.39, 5.33], 12);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
-for (const t of TUNNELS) {
-  L.polyline([t.a, t.b], { color: "#8a7650", weight: 5, opacity: .7, dashArray: "6 8", interactive: false }).addTo(map)
-    .bindTooltip(t.name, { permanent: true, direction: "right", className: "tunnel-label", offset: [10, 0] });
+const tunnelLayer = L.layerGroup().addTo(map);
+function drawTunnels() {
+  tunnelLayer.clearLayers();
+  const labelled = new Set();
+  for (const t of TUNNELS) {
+    const line = L.polyline(t.pts, { color: "#8a7650", weight: 5, opacity: .7, dashArray: "6 8" }).addTo(tunnelLayer);
+    // Name the long tunnels permanently (once per name), the rest on hover
+    const permanent = t.length >= 1500 && !labelled.has(t.name);
+    if (permanent) labelled.add(t.name);
+    line.bindTooltip(`${t.name}${t.approx ? " (omtrentlig)" : ""}`, { permanent, direction: "right", className: "tunnel-label", offset: [10, 0] });
+  }
 }
+drawTunnels();
 const markers = new Map();
 let fitted = false;
 
@@ -1507,6 +1597,7 @@ function renderBus(now) {
       ${row("Fart", mo && mo.kmh != null ? esc(`${Math.round(mo.kmh)} km/t (snitt siste ${fmtAge(mo.span * 1000)})`) : "")}
       ${row("Hvor full", occ ? esc(occ) : "")}
       ${row("Siste melding", esc(`${fmtAge(now - lastRep)} siden`))}
+      ${row("Posisjon sist endret", h ? esc(`${fmtAge(now - h.movedAt)} siden`) : "")}
       ${row("Fra", v.originName ? esc(v.originName) : curTrip ? esc(curTrip.origin) : "")}
       ${row("Avgang", curTrip?.aimedDep ? esc(`kl. ${clock(curTrip.aimedDep)} (rutetid)`) : "")}
       ${row("Fremme", curTrip?.expArr ? esc(`ca. kl. ${clock(curTrip.expArr)}`) : "")}
@@ -1530,6 +1621,7 @@ function renderBus(now) {
   win.querySelector(".go").onclick = () => focusVehicle(busKey);
 }
 
+loadTunnels();
 setView(view);
 poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); loadTimetables(); });
 setInterval(poll, POLL_MS);
