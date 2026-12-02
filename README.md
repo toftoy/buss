@@ -76,3 +76,17 @@ It shows, live: status (driving, queue, tunnel, waiting), delay, average speed, 
 and the next trip; a delay curve built up while the page is open; today's trips for this bus from
 the real-time timetables of its line(s); and vehicle ID, operator and line. Registration number,
 age and fuel are in Entur's vehicle register, which is not open.
+
+## Game and 3D views
+
+- **Spill** (`game.js`): Bergen as an isometric toy town. The chosen bus routes are the roads,
+  buildings grow taller toward the centre, tunnels become mountains, and buses drive around as small
+  blocks in their line colour (queue = "!" bubble, tunnel = see-through). A game-style HUD shows the
+  clock, buses, average delay, queues, buses in tunnels and a punctuality bar (share less than 2 min
+  late). Day and night follow the clock: lit windows and headlights after dark. Drag, scroll or
+  pinch; tap a bus for the bus window. The world is generated from the routes, not real map data.
+- **3D** (`view3d.js`): MapLibre GL with OpenFreeMap's free vector tiles and 3D buildings. Buses are
+  extruded blocks in their line colour, pointed in the direction of travel, with the line number;
+  they grow when you zoom out so they stay visible. Tap a bus for the bus window.
+
+Both files load only the first time the view is opened.

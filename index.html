@@ -6,7 +6,7 @@
 <title>Bussene i Bergen</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Inter:wght@400;500;600&family=Silkscreen:wght@400;700&display=swap">
 <style>
 /* Layout: full-height main view (geographic map or line diagram) with a docked panel (left on desktop, bottom sheet on phone). */
 :root {
@@ -53,8 +53,8 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--other); flex: none; }
 .dot.ok { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 .dot.err { background: var(--late); }
-.seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 3px; }
-.seg button { font: 600 13px var(--body); border: 0; border-radius: 5px; padding: 7px 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 3px; }
+.seg button { font: 600 13px var(--body); border: 0; border-radius: 5px; padding: 7px 4px; background: transparent; color: var(--muted); cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--fg); color: var(--panel); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chipgrp { display: inline-flex; }
@@ -164,6 +164,9 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .leaflet-popup-content { font: 13px/1.45 var(--body); }
 .leaflet-popup-content b { font-family: var(--display); font-size: 16px; }
 
+/* Game and 3D views */
+#game, #map3d { position: relative; height: 100%; overflow: hidden; }
+#map3d .ml { position: absolute; inset: 0; }
 /* Network map */
 #schematic { position: relative; }
 .netmap { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
@@ -209,6 +212,8 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
   <div class="seg" role="group" aria-label="Visning">
     <button id="viewMap" aria-pressed="true">Kart</button>
     <button id="viewDiagram" aria-pressed="false">Linjekart</button>
+    <button id="viewGame" aria-pressed="false">Spill</button>
+    <button id="view3d" aria-pressed="false">3D</button>
   </div>
   <div>
     <div class="section-label">Mine linjer</div>
@@ -233,6 +238,8 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 <main>
   <aside class="buswin" id="buswin" role="dialog" aria-labelledby="bwTitle" hidden></aside>
   <div id="map" role="region" aria-label="Kart over Bergen med busser"></div>
+  <div id="game" role="region" aria-label="Bergen som spillby med busser" hidden></div>
+  <div id="map3d" role="region" aria-label="3D-kart over Bergen med busser" hidden></div>
   <div id="schematic" role="region" aria-label="Linjekart" hidden>
     <div class="diag-ctl"><button type="button" id="zin" aria-label="Zoom inn">+</button><button type="button" id="zout" aria-label="Zoom ut">−</button><button type="button" class="fit" id="zfit" aria-label="Vis hele kartet">Alt</button></div>
   </div>
@@ -368,7 +375,8 @@ let myLines = (() => {
 const lineCodes = () => myLines.map(l => l.code).sort(byCode);
 let active = new Set((store.get("bb.active", lineCodes()) || []).filter(isMine));
 let showAll = !!store.get("bb.all", false);
-let view = store.get("bb.view", "map") === "diagram" ? "diagram" : "map";
+const VIEWS = ["map", "diagram", "game", "3d"];
+let view = VIEWS.includes(store.get("bb.view", "map")) ? store.get("bb.view", "map") : "map";
 const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
 const history = new Map();    // key -> { pos, movedAt, prevPos, lastUpd, track: [{ p, t }] }
 const routes = new Map();     // line code -> route | { error }
@@ -1209,14 +1217,39 @@ function focusVehicle(key) {
   map.setView(pos, Math.max(map.getZoom(), 15));
   markers.get(key)?.openPopup();
 }
+// Game and 3D views live in their own files, loaded the first time they are opened
+const loadedFiles = {};
+function loadFile(src) {
+  return loadedFiles[src] ||= new Promise((resolve, reject) => {
+    const css = src.endsWith(".css");
+    const el = document.createElement(css ? "link" : "script");
+    if (css) { el.rel = "stylesheet"; el.href = src; } else el.src = src;
+    el.onload = resolve; el.onerror = () => { delete loadedFiles[src]; reject(new Error(`Fikk ikke lastet ${src}`)); };
+    document.head.appendChild(el);
+  });
+}
+const MAPLIBRE = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl";
+function startExtraView(v) {
+  if (v === "game") loadFile("game.js").then(() => window.GameView?.show()).catch(e => toast(e.message));
+  if (v === "3d") Promise.all([loadFile(MAPLIBRE + ".css"), loadFile(MAPLIBRE + ".js")]).then(() => loadFile("view3d.js"))
+    .then(() => window.View3D?.show()).catch(() => toast("Fikk ikke lastet 3D-kartet. Sjekk nettforbindelsen og prøv igjen."));
+}
 function setView(next) {
+  const prev = view;
   view = next; store.set("bb.view", view);
   document.getElementById("map").hidden = view !== "map";
   document.getElementById("schematic").hidden = view !== "diagram";
+  document.getElementById("game").hidden = view !== "game";
+  document.getElementById("map3d").hidden = view !== "3d";
   document.getElementById("viewMap").setAttribute("aria-pressed", view === "map");
   document.getElementById("viewDiagram").setAttribute("aria-pressed", view === "diagram");
+  document.getElementById("viewGame").setAttribute("aria-pressed", view === "game");
+  document.getElementById("view3d").setAttribute("aria-pressed", view === "3d");
   document.getElementById("showAllWrap").hidden = view !== "map";
+  if (prev === "game" && view !== "game") window.GameView?.hide();
+  if (prev === "3d" && view !== "3d") window.View3D?.hide();
   if (view === "map") map.invalidateSize();
+  if (view === "game" || view === "3d") startExtraView(view);
   render();
 }
 
@@ -1229,6 +1262,8 @@ function render() {
   const favs = renderList(now);
   renderMap(now);
   if (view === "diagram") renderDiagram(now);
+  if (view === "game") window.GameView?.update(now);
+  if (view === "3d") window.View3D?.update(now);
   if (!fitted && favs.length && view === "map") {
     fitted = true;
     map.fitBounds(L.latLngBounds(favs.map(v => displayPos(v, tunnelGuess(v, now)))).pad(0.15), { maxZoom: 14 });
@@ -1309,6 +1344,8 @@ document.getElementById("zout").onclick = zBtn(1.4);
 document.getElementById("zfit").onclick = () => fitDiagram();
 window.addEventListener("resize", () => { if (view === "diagram") fitDiagram(); });
 document.getElementById("viewDiagram").onclick = () => setView("diagram");
+document.getElementById("viewGame").onclick = () => setView("game");
+document.getElementById("view3d").onclick = () => setView("3d");
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 // ---------- Deviation messages ----------
 let alertsByLine = new Map();    // code -> [situation]
