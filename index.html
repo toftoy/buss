@@ -859,9 +859,18 @@ function elbow(A, B) {
 
 function buildNetwork(codes) {
   const nodes = new Map(), lines = [];
-  for (const code of codes) {
-    const r = routes.get(code);
-    if (!r?.quays) continue;
+  // Every variant that reaches stops the line's other variants don't becomes its own track
+  // (e.g. line 26 along Sandviken and through Fløyfjellstunnelen); shared stretches merge.
+  const patternsFor = code => {
+    const out = [], covered = new Set();
+    for (const p of allPatterns(routes.get(code))) {
+      const keys = p.quays.map(q => q.sp || "n:" + norm(q.name));
+      if (out.length && keys.every(k => covered.has(k))) continue;
+      keys.forEach(k => covered.add(k)); out.push(p);
+    }
+    return out;
+  };
+  for (const code of codes) for (const r of patternsFor(code)) {
     const seq = [], quayToSeq = [];
     r.quays.forEach(q => {
       const k = q.sp || "n:" + norm(q.name);
@@ -916,12 +925,12 @@ function buildNetwork(codes) {
   const keys = [...new Set(chains.flatMap(c => [c.nodes[0], c.nodes.at(-1)]))];
   const geo = k => { const n = nodes.get(k); return [n.gx / n.n, -n.gy / n.n]; };
   // Each hop between stops gets a drawn length from its real length: an ordinary hop is one GAP,
-  // a long hop without stops (a tunnel, a motorway stretch) up to four, so it reads as a detour.
+  // a long hop without stops (a tunnel, a motorway stretch) up to seven, so it reads as a detour.
   const hopGeo = c => c.nodes.slice(1).map((k, i) => Math.hypot(...sub(geo(k), geo(c.nodes[i]))));
   const allHops = chains.flatMap(hopGeo).filter(d => d > 1).sort((a, b) => a - b);
   const medHop = allHops.length ? allHops[Math.floor(allHops.length / 2)] : 400;
   for (const c of chains) {
-    const hops = hopGeo(c).map(d => GAP * Math.min(4, Math.max(0.8, d / medHop)));
+    const hops = hopGeo(c).map(d => GAP * Math.min(7, Math.max(0.8, d / medHop)));
     c.len = hops.reduce((a, b) => a + b, 0) || GAP;
     c.frac = [0]; let acc = 0;
     for (const h of hops) { acc += h; c.frac.push(acc / c.len); }
@@ -1116,12 +1125,18 @@ function drawNetwork(n) {
 function drawBuses(g, now) {
   if (!g || !net) return;
   g.textContent = "";
-  for (const L of net.lines) {
-    for (const v of liveVehicles(now)) {
-      if (v.line?.publicCode !== L.code || !v.location) continue;
-      const gs = tunnelGuess(v, now), trip = tripInfo(v, now);
-      const pr = project(L.route, displayPos(v, gs));
-      if (pr.dist > 400) continue;
+  for (const v of liveVehicles(now)) {
+    if (!v.location) continue;
+    const gs = tunnelGuess(v, now), trip = tripInfo(v, now);
+    // the line's track (variant) closest to the bus
+    let L = null, pr = null;
+    for (const cand of net.lines) {
+      if (cand.code !== v.line?.publicCode) continue;
+      const p = project(cand.route, displayPos(v, gs));
+      if (!pr || p.dist < pr.dist) { L = cand; pr = p; }
+    }
+    if (!L || pr.dist > 400) continue;
+    {
       const f = stopIndexAt(L.route, pr.d), i = Math.floor(f), fr = f - i, last = L.quayToSeq.length - 1;
       const a = L.seqArc[L.quayToSeq[Math.min(i, last)]], b = L.seqArc[L.quayToSeq[Math.min(i + 1, last)]];
       const at = pointAt(L.path, a + (b - a) * fr);

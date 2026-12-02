@@ -15,7 +15,8 @@ No API key is needed.
 - **Linjekart**: a metro-style network map of the chosen lines. Stops come from Entur's Journey
   Planner API and are merged per stop place, so lines that share stops run side by side and split,
   meet and cross where they really do. Junctions start from their real positions and are pulled
-  toward horizontal, vertical and 45° directions. Drag to pan, scroll or pinch to zoom. Buses are
+  toward horizontal, vertical and 45° directions. Route variants that reach other stops (e.g. line
+  26 through Fløyfjellstunnelen) get their own track. Drag to pan, scroll or pinch to zoom. Buses are
   placed between stops with an arrow showing their direction.
 
 ## Tunnels
@@ -109,4 +110,5 @@ Both files load only the first time the view is opened.
 A line can have several route variants (line 26 runs both along Sandviken and through
 Fløyfjellstunnelen). The longest outbound variant is the main route used by the line map; all
 variants count for which tunnels a line uses, for stops (queue vs. at a stop), for termini, and
-for the route lines drawn on the map, in 3D and in the game.
+for the route lines drawn on the map, in 3D and in the game. In 3D, shop and café icons are hidden
+(street names and public transport stops stay).

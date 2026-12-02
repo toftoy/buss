@@ -267,6 +267,11 @@
     .catch(e => { console.warn("3D-kart: bruker enkle klosser for bussene, fikk ikke lastet 3D-modellen:", e?.message || e); return null; });
 
   map3.on("load", () => {
+    // Hide shops, cafés and other points of interest so the buses stand out; keep street
+    // names and public transport stops (bus, light rail, train, ferry)
+    for (const l of map3.getStyle().layers) {
+      if (l["source-layer"] === "poi" && !/transit|station|ferry|airport/i.test(l.id)) map3.setLayoutProperty(l.id, "visibility", "none");
+    }
     map3.addSource("routes3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map3.addSource("buses3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map3.addSource("labels3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
