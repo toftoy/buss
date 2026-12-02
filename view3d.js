@@ -34,6 +34,7 @@
   const map3 = new maplibregl.Map({
     container: host.querySelector(".ml"), style: STYLE,
     center: [5.3245, 60.3950], zoom: 14.3, pitch: 60, bearing: -25, maxPitch: 78,
+    pixelRatio: Math.min(2, window.devicePixelRatio || 1),     // a 3x phone screen costs a lot to fill; 2x looks the same
     attributionControl: { compact: true }
   });
   map3.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
@@ -205,7 +206,12 @@
     const M = new THREE.Matrix4(), W = new THREE.Matrix4(), B = new THREE.Matrix4(), X = new THREE.Matrix4(), V = new THREE.Vector3();
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3(), eul = new THREE.Euler(0, 0, 0, "YXZ");
     const col = new THREE.Color();
-    const setRGB = (attr, i, hexOrRgb) => { col.set(hexOrRgb); attr.array[i * 3] = col.r; attr.array[i * 3 + 1] = col.g; attr.array[i * 3 + 2] = col.b; };
+    const rgbCache = new Map();    // css colour -> linear [r, g, b]; parsed once
+    const setRGB = (attr, i, css) => {
+      let c = rgbCache.get(css);
+      if (!c) { col.set(css); c = [col.r, col.g, col.b]; rgbCache.set(css, c); }
+      attr.array[i * 3] = c[0]; attr.array[i * 3 + 1] = c[1]; attr.array[i * 3 + 2] = c[2];
+    };
 
     return {
       dims, wheelR,
@@ -214,7 +220,6 @@
         if (!renderer) {
           renderer = new THREE.WebGLRenderer({ canvas: map3.getCanvas(), context: gl, antialias: true });
           renderer.autoClear = false;
-          renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
         }
         if (buses.length > cap) build(Math.ceil(buses.length * 1.5));
         const n = [0, 0], nw = [0, 0];
@@ -225,7 +230,7 @@
           B.compose(pos, quat, scl);
           s.body.setMatrixAt(i, B);
           setRGB(s.paint, i, b.paint); setRGB(s.lamp, i, b.lamp); setRGB(s.sign, i, b.sign);
-          for (const a of axles) {
+          if (ref.wheels) for (const a of axles) {
             X.makeRotationZ(-b.spin).setPosition(a[0], a[1], a[2]);
             s.wheels.setMatrixAt(nw[b.tun ? 1 : 0]++, M.multiplyMatrices(B, X));
           }
@@ -243,7 +248,7 @@
         }
         for (const [j, s] of sets.entries()) {
           s.body.count = s.shadow.count = s.beam.count = n[j]; s.wheels.count = nw[j];
-          if (s.xray) s.xray.count = ref.xray ? n[j] : 0;
+          if (s.xray) s.xray.count = ref.xray ? ref.nXray : 0;
           for (const m of [s.body, s.wheels, s.shadow, s.beam]) m.instanceMatrix.needsUpdate = true;
           s.paint.needsUpdate = s.lamp.needsUpdate = s.sign.needsUpdate = true;
         }
@@ -251,6 +256,8 @@
         W.makeTranslation(ref.x, ref.y, 0).scale(V.set(ref.s, -ref.s, ref.s)).multiply(X.makeRotationX(Math.PI / 2));
         camera.projectionMatrix.fromArray(matrix).multiply(W);
         renderer.resetState();
+        // MapLibre owns the canvas and its size (in device pixels): match it every frame (pixel ratio stays 1)
+        renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
         renderer.render(scene, camera);
       }
     };
@@ -287,8 +294,14 @@
     const i = colorIdx(code);
     return (i == null ? "" : getComputedStyle(document.documentElement).getPropertyValue(`--c${i}`).trim()) || "#7d8a84";
   };
+  let nightAt = 0, nightWas = false;
   const isNight = () => {
     if (window.View3D?.night != null) return !!window.View3D.night;
+    if (Date.now() - nightAt < 60000) return nightWas;
+    nightAt = Date.now();
+    return (nightWas = sunDown());
+  };
+  const sunDown = () => {
     // Sun below the horizon in Bergen (rough solar elevation, good to a degree or two)
     const d = new Date(), day = (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5;
     const decl = -23.44 * Math.cos(2 * Math.PI / 365 * (day + 10)) * Math.PI / 180;
@@ -420,7 +433,10 @@
       const s = shown.get(t.key);
       if (!s) continue;
       const r = screenBox(t, s, k);
-      if (!r || pt.x < r.x0 - 4 || pt.x > r.x1 + 4 || pt.y < r.y0 - 4 || pt.y > r.y1 + 4) continue;
+      if (!r) continue;
+      // at least a finger-sized target around small (far away) buses
+      const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2, hw = Math.max(16, (r.x1 - r.x0) / 2 + 4), hh = Math.max(16, (r.y1 - r.y0) / 2 + 4);
+      if (Math.abs(pt.x - cx) > hw || Math.abs(pt.y - cy) > hh) continue;
       if (!best || r.w < best.w) best = { key: t.key, w: r.w };
     }
     return best?.key || null;
@@ -436,19 +452,20 @@
     const night = isNight();
     const dims = fleet?.dims || REAL;
     // Labels: project a point above each roof, place pills greedily (queueing / chosen lines first, then nearest)
-    const cand = [];
+    const cand = [], cw = map3.getCanvas().clientWidth, ch = map3.getCanvas().clientHeight;
     for (const t of targets) {
       const s = shown.get(t.key);
       if (!s) continue;
       const ms = meterScale(s.lat);
+      if (!t.mine && z < 14.5) continue;          // other lines ("vis alle"): labels only when zoomed in
       if (!project(mercX(s.lon), mercY(s.lat), (dims.h + 1.2) * k * ms)) continue;
+      if (proj[0] < -150 || proj[0] > cw + 150 || proj[1] < -40 || proj[1] > ch + 40) continue;
       cand.push({ t, x: proj[0], y: proj[1], d: proj[2] });
     }
-    const cw = map3.getCanvas().clientWidth, ch = map3.getCanvas().clientHeight;
     cand.sort((a, b) => (b.t.queue - a.t.queue) || (b.t.mine - a.t.mine) || (a.d - b.d));
     const placed = [], seen = new Set();
     for (const c of cand) {
-      if (c.x < -150 || c.x > cw + 150 || c.y < -40 || c.y > ch + 40) continue;
+      if (placed.length >= 80) break;
       const L = labelFor(c.t);
       if (!L.w) { L.el.style.display = "block"; L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; if (!L.on) L.el.style.display = "none"; }
       const r = { x0: c.x - L.w / 2, x1: c.x + L.w / 2, y0: c.y - L.h - 6, y1: c.y };
@@ -466,24 +483,31 @@
     }
     if (!fleet) return;
     // Buses
-    glBuses.length = 0;
+    let nb = 0;
     const blink = !reduceMotion && Math.floor(ts / 450) % 2 === 0;
-    for (const t of targets) {
+    // chosen lines first (only they get the x-ray silhouette); skip buses well outside the screen
+    let nMine = 0;
+    for (const pass of [true, false]) for (const t of targets) {
+      if (t.mine !== pass) continue;
       const s = shown.get(t.key);
       if (!s) continue;
       const ms = meterScale(s.lat);
+      if (!project(mercX(s.lon), mercY(s.lat), 0) || proj[0] < -250 || proj[0] > cw + 250 || proj[1] < -250 || proj[1] > ch + 250) continue;
+      if (pass && !t.tun) nMine++;
       const moving = s.mv && !reduceMotion;
       const lampOn = t.queue ? (reduceMotion || blink) : true;
-      glBuses.push({
-        x: (mercX(s.lon) - ref.x) / ref.s, z: (mercY(s.lat) - ref.y) / ref.s,
-        heading: Math.PI / 2 - s.b * Math.PI / 180, k: k * ms / ref.s,
-        bob: moving ? (1 + Math.sin(ts / 160 + s.phase)) * 0.03 * k : 0,
-        roll: reduceMotion ? 0 : s.roll, spin: s.spin,
-        paint: t.color, tun: t.tun, night,
-        lamp: t.queue ? (lampOn ? "#ffae1a" : "#4a3a1c") : night ? "#fff6d0" : "#f3ecd2",
-        sign: t.queue ? (lampOn ? "#ff4a36" : "#6a231c") : "#ffb12e"
-      });
+      const g = glBuses[nb] || (glBuses[nb] = {});
+      nb++;
+      g.x = (mercX(s.lon) - ref.x) / ref.s; g.z = (mercY(s.lat) - ref.y) / ref.s;
+      g.heading = Math.PI / 2 - s.b * Math.PI / 180; g.k = k * ms / ref.s;
+      g.bob = moving ? (1 + Math.sin(ts / 160 + s.phase)) * 0.03 * k : 0;
+      g.roll = reduceMotion ? 0 : s.roll; g.spin = s.spin;
+      g.paint = t.color; g.tun = t.tun; g.night = night;
+      g.lamp = t.queue ? (lampOn ? "#ffae1a" : "#4a3a1c") : night ? "#fff6d0" : "#f3ecd2";
+      g.sign = t.queue ? (lampOn ? "#ff4a36" : "#6a231c") : "#ffb12e";
     }
+    glBuses.length = nb;
+    ref.nXray = nMine; ref.wheels = z >= 14.5;    // wheels are a few pixels when zoomed far out: skip them
     fleet.render(gl, matrix, ref, glBuses);
   }
 
