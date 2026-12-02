@@ -22,3 +22,9 @@ When a bus's last position is near a tunnel portal, it was heading into the tunn
 position has arrived for 40 s, the page marks it as "trolig i tunnelen" (dashed marker) and
 estimates its position from time at ~45 km/h. Portal coordinates are approximate: adjust
 `TUNNELS` at the top of the script if detection misfires.
+
+## Deviation messages
+
+The panel shows current deviation messages (avvik) for the chosen lines, the same messages as in
+the Skyss app. They come from Entur's Journey Planner (`line { situations { … } }`) and refresh
+every 2 minutes. Lines with active messages get a "!" on their button.

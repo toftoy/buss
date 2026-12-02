@@ -19,6 +19,7 @@
   --late: #b4431f;
   --early: #2b5fa6;
   --tunnel: #6b5a3a;
+  --warn: #b45309;
   /* line colours, handed out in order as lines are added */
   --c0: #c2410c; --c1: #7c3aed; --c2: #0e7490; --c3: #be185d;
   --c4: #1d4ed8; --c5: #4d7c0f; --c6: #a16207; --c7: #b91c1c;
@@ -30,7 +31,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #101513; --panel: #171e1b; --fg: #e6ece9; --muted: #95a39c; --line: #2a3430;
-    --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a;
+    --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a; --warn: #f59e0b;
     --c0: #fb923c; --c1: #a78bfa; --c2: #22b8cf; --c3: #f472b6; --c4: #60a5fa; --c5: #a3c94a; --c6: #e0b24a; --c7: #f87171;
     --other: #6b7872;
     color-scheme: dark;
@@ -40,7 +41,7 @@
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--body); display: grid; grid-template-columns: 340px 1fr; }
-#panel { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; z-index: 2;
+#panel { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; z-index: 2; overflow-y: auto;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: 16px; padding-block: 16px; gap: 14px; }
 main { position: relative; min-height: 0; min-width: 0; height: 100%; }
 #map { height: 100%; }
@@ -70,9 +71,21 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .chip[aria-pressed="true"] { background: var(--c); color: #fff; }
 .chip:focus-visible, button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .chip small { font: 500 11px var(--body); margin-left: 4px; opacity: .85; }
+.chip .warn { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 5px; border-radius: 50%; background: var(--warn); color: #fff; font: 700 11px/1 var(--body); vertical-align: 1px; }
+.alerts { display: flex; flex-direction: column; gap: 8px; max-height: 32vh; overflow-y: auto; }
+.alert { border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 0 6px 6px 0; padding: 8px 10px; font-size: 13px; }
+.alert .lines-row { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 4px; }
+.alert .mini { font: 700 12px/1 var(--display); color: #fff; background: var(--c); border-radius: 4px; padding: 3px 6px; }
+.alert .sum { font-weight: 600; }
+.alert .desc { margin-top: 2px; color: var(--fg); white-space: pre-line; }
+.alert .valid { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.alert a { color: inherit; }
+.alerts-none { font-size: 12px; color: var(--muted); }
 label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .section-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
-#list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+#list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.foot { margin-top: auto; }
+#panel > * { flex-shrink: 0; }
 #list li { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; padding: 9px 4px; border-top: 1px solid var(--line); cursor: pointer; }
 #list li:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .badge { font: 700 17px/1 var(--display); color: #fff; background: var(--c); border-radius: 6px; padding: 6px 0; text-align: center; }
@@ -134,6 +147,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
     padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); gap: 10px; }
   h1 { font-size: 22px; }
   .col { width: 220px; }
+  .alerts { max-height: 20vh; }
 }
 @media (prefers-reduced-motion: no-preference) { .leaflet-marker-icon { transition: transform .9s linear; } .leaflet-zoom-anim .leaflet-marker-icon { transition: none; } }
 </style>
@@ -161,6 +175,8 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
     <button type="button" class="linkbtn" id="resetLines" style="margin-top:6px">Tilbakestill til 12, 19, 26 og 27</button>
   </div>
   <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> <span id="showAllText">Vis alle andre linjer også (grå)</span></label>
+  <div class="section-label" id="alertsLabel">Avvik</div>
+  <div class="alerts" id="alerts"><div class="alerts-none">Henter avvik …</div></div>
   <div class="section-label" id="listLabel">På veien nå</div>
   <ul id="list"></ul>
   <div class="foot">Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
@@ -202,6 +218,16 @@ const LINE_QUERY = `query($id: ID!) { line(id: $id) {
     pointsOnLink { points }
   }
 } }`;
+// Deviation messages (SIRI-SX) for one line; the same messages the Skyss app shows.
+const SITUATION_FIELDS = `situations {
+  id reportType
+  summary { language value }
+  description { language value }
+  advice { language value }
+  validityPeriod { startTime endTime }
+  infoLinks { uri label }
+}`;
+const SITUATIONS_MS = 2 * 60 * 1000;
 
 // ---------- Small helpers ----------
 const byCode = (a, b) => String(a).localeCompare(String(b), "nb", { numeric: true });
@@ -516,7 +542,8 @@ function renderChips() {
     b.className = "chip"; b.id = "chip-" + code;
     b.setAttribute("aria-pressed", active.has(code));
     b.title = active.has(code) ? `Skjul linje ${code}` : `Vis linje ${code}`;
-    b.innerHTML = `${esc(code)}<small>${n} ${n === 1 ? "buss" : "busser"}</small>`;
+    const nAlerts = alertsByLine.get(code)?.length || 0;
+    b.innerHTML = `${esc(code)}<small>${n} ${n === 1 ? "buss" : "busser"}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
     b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); saveLines(); render(); };
     const x = document.createElement("button");
     x.className = "rm"; x.textContent = "×"; x.title = x.ariaLabel = `Fjern linje ${code}`;
@@ -537,7 +564,12 @@ function renderChips() {
   document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
   document.getElementById("resetLines").hidden = lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
 }
-function saveLines() { store.set("bb.lines", myLines); store.set("bb.active", [...active]); }
+function saveLines() {
+  store.set("bb.lines", myLines); store.set("bb.active", [...active]);
+  // Fetch deviation messages again when the set of lines changes
+  const k = lineCodes().join();
+  if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); }
+}
 function addLine(raw) {
   const code = String(raw || "").trim().toUpperCase();
   const hint = document.getElementById("addHint");
@@ -673,9 +705,86 @@ document.getElementById("map").addEventListener("click", e => {
 document.getElementById("viewMap").onclick = () => setView("map");
 document.getElementById("viewDiagram").onclick = () => setView("diagram");
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+// ---------- Deviation messages ----------
+let alertsByLine = new Map();    // code -> [situation]
+let alertsError = null, alertsLoaded = false, lastAlertCodes = "";
+function pickLang(list) {
+  if (!Array.isArray(list) || !list.length) return "";
+  const nb = list.find(x => /^(no|nb|nob|nn|nno)$/i.test(x.language || "")) || list.find(x => !x.language) || list[0];
+  return (nb?.value || "").trim();
+}
+function isCurrent(sit, now) {
+  const st = Date.parse(sit.validityPeriod?.startTime), en = Date.parse(sit.validityPeriod?.endTime);
+  return (isNaN(st) || st <= now) && (isNaN(en) || en >= now);
+}
+async function loadSituations() {
+  const codes = lineCodes();
+  if (!codes.length) { alertsByLine = new Map(); alertsLoaded = true; renderAlerts(); renderChips(); return; }
+  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
+  const query = `{ ${codes.map((c, i) => `l${i}: line(id: ${JSON.stringify(refFor(c))}) { publicCode ${SITUATION_FIELDS} }`).join("\n")} }`;
+  try {
+    const res = await fetch(JOURNEY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+      body: JSON.stringify({ query })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
+    const now = Date.now(), next = new Map();
+    codes.forEach((c, i) => next.set(c, (json.data?.[`l${i}`]?.situations || []).filter(s => isCurrent(s, now))));
+    alertsByLine = next; alertsError = null;
+  } catch (e) {
+    alertsError = e.message;
+  }
+  alertsLoaded = true;
+  renderAlerts(); renderChips();
+}
+function fmtWhen(iso) {
+  const t = new Date(iso); if (isNaN(t)) return "";
+  const sameDay = t.toDateString() === new Date().toDateString();
+  return sameDay ? `kl. ${t.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" })}`
+    : t.toLocaleString("nb-NO", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+function renderAlerts() {
+  const host = document.getElementById("alerts");
+  host.textContent = "";
+  // One card per message, listing every chosen line it affects
+  const byId = new Map();
+  for (const code of lineCodes()) for (const s of alertsByLine.get(code) || []) {
+    const k = s.id || pickLang(s.summary);
+    if (!byId.has(k)) byId.set(k, { s, codes: [] });
+    byId.get(k).codes.push(code);
+  }
+  document.getElementById("alertsLabel").textContent = byId.size ? `Avvik · ${byId.size}` : "Avvik";
+  if (alertsError) {
+    const d = document.createElement("div"); d.className = "alerts-none";
+    d.textContent = `Fikk ikke hentet avvik (${alertsError}). Prøver igjen om litt.`; host.appendChild(d);
+  }
+  if (!byId.size) {
+    if (!alertsError) { const d = document.createElement("div"); d.className = "alerts-none";
+      d.textContent = alertsLoaded ? "Ingen avvik meldt for linjene dine akkurat nå." : "Henter avvik …"; host.appendChild(d); }
+    return;
+  }
+  for (const { s, codes } of byId.values()) {
+    const card = document.createElement("div"); card.className = "alert";
+    const sum = pickLang(s.summary), desc = pickLang(s.description), adv = pickLang(s.advice);
+    const end = s.validityPeriod?.endTime;
+    const link = (s.infoLinks || []).find(l => /^https:\/\//.test(l.uri || ""));
+    card.innerHTML = `<div class="lines-row">${codes.map(c => `<span class="mini" style="--c:${colorFor(c)}">${esc(c)}</span>`).join("")}</div>
+      <div class="sum">${esc(sum || "Avvik")}</div>
+      ${desc && desc !== sum ? `<div class="desc">${esc(desc)}</div>` : ""}
+      ${adv ? `<div class="desc"><b>Råd:</b> ${esc(adv)}</div>` : ""}
+      ${end ? `<div class="valid">Gjelder til ${esc(fmtWhen(end))}</div>` : ""}
+      ${link ? `<div class="valid"><a href="${esc(link.uri)}" target="_blank" rel="noopener">${esc(link.label || "Mer informasjon")}</a></div>` : ""}`;
+    host.appendChild(card);
+  }
+}
+
 setView(view);
-poll();
+poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); });
 setInterval(poll, POLL_MS);
+setInterval(() => { if (!document.hidden) loadSituations(); }, SITUATIONS_MS);
 </script>
 </body>
 </html>
