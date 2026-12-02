@@ -392,10 +392,12 @@ function tunnelGuess(v, now) {
   let heading = typeof v.bearing === "number" && !isNaN(v.bearing) ? v.bearing : null;
   if (heading == null && h.prevPos && dist(h.prevPos, pos) > 30) heading = bearingOf(h.prevPos, pos);
   let best = null;
+  const lineRoute = routes.get(v.line?.publicCode);
   for (const t of TUNNELS) {
     for (const path of t.oneway ? [t.pts] : [t.pts, [...t.pts].reverse()]) {
       const P = path[0], dP = dist(pos, P);
       if (dP > t.radius || (best && dP >= best.dP)) continue;
+      if (lineRoute?.tunnels && !lineRoute.tunnels.some(x => x.name === t.name)) continue;   // its line doesn't use this tunnel
       const inward = bearingOf(P, alongPath(path, Math.min(150, t.length / 2)).p);
       if (heading != null && angleDiff(heading, inward) > 65) continue;
       best = { t, path, dP };
@@ -540,9 +542,13 @@ function buildRoute(code, line) {
 function routeTunnels(route) {
   const out = [];
   for (const t of TUNNELS) {
-    const tol = t.approx ? t.radius : 80;
+    const tol = t.approx ? t.radius : 80, tolMid = t.approx ? 300 : 80;
     const A = project(route, t.pts[0], 0), B = project(route, t.pts.at(-1), 0);
     if (A.dist > tol || B.dist > tol || Math.abs(A.d - B.d) < t.length * 0.5) continue;
+    // Near both portals is not enough (a route through the city centre passes both ends of
+    // Fløyfjellstunnelen): the route must also run along the tunnel itself.
+    const inside = [0.25, 0.5, 0.75].every(f => project(route, alongPath(t.pts, t.length * f).p, 0).dist <= tolMid);
+    if (!inside) continue;
     const r = { name: t.name, d0: Math.min(A.d, B.d), d1: Math.max(A.d, B.d) };
     const same = out.find(o => o.name === r.name && o.d0 < r.d1 && r.d0 < o.d1);   // the other tube
     if (same) { same.d0 = Math.min(same.d0, r.d0); same.d1 = Math.max(same.d1, r.d1); } else out.push(r);
@@ -843,7 +849,18 @@ function buildNetwork(codes) {
   // Lay out the junctions
   const keys = [...new Set(chains.flatMap(c => [c.nodes[0], c.nodes.at(-1)]))];
   const geo = k => { const n = nodes.get(k); return [n.gx / n.n, -n.gy / n.n]; };
-  const ratios = chains.map(c => { const d = Math.hypot(...sub(geo(c.nodes.at(-1)), geo(c.nodes[0]))); return d > 1 ? (c.nodes.length - 1) * GAP / d : null; }).filter(Boolean).sort((a, b) => a - b);
+  // Each hop between stops gets a drawn length from its real length: an ordinary hop is one GAP,
+  // a long hop without stops (a tunnel, a motorway stretch) up to four, so it reads as a detour.
+  const hopGeo = c => c.nodes.slice(1).map((k, i) => Math.hypot(...sub(geo(k), geo(c.nodes[i]))));
+  const allHops = chains.flatMap(hopGeo).filter(d => d > 1).sort((a, b) => a - b);
+  const medHop = allHops.length ? allHops[Math.floor(allHops.length / 2)] : 400;
+  for (const c of chains) {
+    const hops = hopGeo(c).map(d => GAP * Math.min(4, Math.max(0.8, d / medHop)));
+    c.len = hops.reduce((a, b) => a + b, 0) || GAP;
+    c.frac = [0]; let acc = 0;
+    for (const h of hops) { acc += h; c.frac.push(acc / c.len); }
+  }
+  const ratios = chains.map(c => { const d = Math.hypot(...sub(geo(c.nodes.at(-1)), geo(c.nodes[0]))); return d > 1 ? c.len / d : null; }).filter(Boolean).sort((a, b) => a - b);
   const scale = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0.1;
   const P = new Map(keys.map(k => { const g = geo(k); return [k, [g[0] * scale, g[1] * scale]]; }));
   const G = new Map(keys.map(k => [k, P.get(k).slice()]));
@@ -853,7 +870,7 @@ function buildNetwork(codes) {
       const a = P.get(c.nodes[0]), b = P.get(c.nodes.at(-1));
       if (a === b) continue;
       const v = sub(b, a), ang = Math.atan2(v[1], v[0]), snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
-      const L = (c.nodes.length - 1) * GAP, corr = [(Math.cos(snap) * L - v[0]) * 0.06, (Math.sin(snap) * L - v[1]) * 0.06];
+      const L = c.len, corr = [(Math.cos(snap) * L - v[0]) * 0.06, (Math.sin(snap) * L - v[1]) * 0.06];
       a[0] -= corr[0] / 2; a[1] -= corr[1] / 2; b[0] += corr[0] / 2; b[1] += corr[1] / 2;
     }
     for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
@@ -881,7 +898,7 @@ function buildNetwork(codes) {
         const po = P.get(other), v = sub(po, pc), ang = Math.atan2(v[1], v[0]);
         const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
         if (Math.abs(ang - snap) > 0.4) continue;
-        const L = Math.max(Math.hypot(...v), (c.nodes.length - 1) * GAP * 0.75);
+        const L = Math.max(Math.hypot(...v), c.len * 0.75);
         po[0] = pc[0] + Math.cos(snap) * L; po[1] = pc[1] + Math.sin(snap) * L;
       }
     }
@@ -903,8 +920,8 @@ function buildNetwork(codes) {
       let part;
       if (!e) part = path.length ? [path.at(-1)] : [[0, 0]];
       else {
-        const op = e.c.off.get(L.code) || e.c.path, tot = plen(op), segs = e.c.nodes.length - 1;
-        part = subPath(op, tot * e.j / segs, tot * (e.j + 1) / segs);
+        const op = e.c.off.get(L.code) || e.c.path, tot = plen(op);
+        part = subPath(op, tot * e.c.frac[e.j], tot * e.c.frac[e.j + 1]);
         if (e.rev) part.reverse();
       }
       step(part[0]); seqArc.push(acc);
@@ -960,7 +977,9 @@ function drawNetwork(n) {
     const q = L.route.quays;
     for (const t of L.route.tunnels || []) {
       for (let i = 0; i < q.length - 1; i++) {
-        if (!(q[i].d < t.d1 && q[i + 1].d > t.d0)) continue;
+        // Dash a stretch only if most of it is tunnel (rough portal positions spill over a little)
+        const gap = q[i + 1].d - q[i].d, overlap = Math.min(q[i + 1].d, t.d1) - Math.max(q[i].d, t.d0);
+        if (!(gap > 0 && overlap > gap * 0.5 && (overlap > (t.d1 - t.d0) * 0.25 || overlap > gap * 0.8))) continue;
         const a = L.seqArc[L.quayToSeq[i]], b = L.seqArc[L.quayToSeq[i + 1]];
         if (b - a < 1) continue;
         el("path", { d: dOf(subPath(L.path, a, b)), class: "tun-dash", fill: "none", "stroke-width": 2.4, "stroke-dasharray": "5 5" }, gTun);

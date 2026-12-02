@@ -26,7 +26,13 @@ in, the page marks it as "trolig i tunnelen" (dashed marker) and moves it along 
 ~45 km/h. Tunnel geometry (all road tunnels over 200 m in the Skyss area) is fetched from
 OpenStreetMap (Overpass) by the browser and cached for a week; if that fails, an approximate
 Fløyfjellstunnelen with a 650 m margin is used. Buses that report congestion themselves, and buses
-that have finished or not yet started a trip, are never counted as in a tunnel.
+that have finished or not yet started a trip, are never counted as in a tunnel. A line only counts
+as using a tunnel if its route runs along the tunnel itself, not just near both portals (line 26
+through the city centre passes both ends of Fløyfjellstunnelen), and a bus is only placed in a
+tunnel its line uses.
+
+In the line map, each hop between stops is drawn from its real length (one step for an ordinary
+hop, up to four for a long hop without stops), so a tunnel bypass reads as a separate route.
 
 ## Deviation messages
 
