@@ -84,7 +84,7 @@
   // ---------- World ----------
   function buildWorld() {
     const codes = lineCodes().filter(c => active.has(c));
-    const rs = codes.flatMap(c => allPatterns(routes.get(c))).filter(r => r?.pxy?.length > 1);
+    const rs = codes.flatMap(c => regularPatterns(routes.get(c))).filter(r => r?.pxy?.length > 1);
     if (!rs.length) return null;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of rs) for (const [x, y] of r.pxy) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -146,7 +146,7 @@
     const lines = [], places = new Map();
     for (const code of codes) {
       const main = routes.get(code); if (!main?.pxy) continue;
-      for (const r of allPatterns(main)) {
+      for (const r of regularPatterns(main)) {
       const pts = [];
       for (let i = 0; i < r.pxy.length; i++) {
         const tun = (r.tunnels || []).some(t => r.cum[i] > t.d0 && r.cum[i] < t.d1);
@@ -483,7 +483,7 @@
     note.hidden = !!world;
     if (!world) note.textContent = active.size ? "BYGGER BYEN … (HENTER STOPP)" : "VELG EN LINJE I PANELET FOR Å BYGGE BYEN";
     targets = [];
-    let delays = [], queue = 0, tun = 0, onTime = 0;
+    let delays = [], queue = 0, tun = 0, onTime = 0, detours = 0;
     for (const v of liveVehicles(now)) {
       const code = v.line?.publicCode;
       if (!isMine(code) || !active.has(code) || !v.location || !world) continue;
@@ -494,7 +494,7 @@
       const isTun = !!(g && !g.overdue), isQ = mo?.state === "queue";
       targets.push({ key: keyOf(v), code, gx, gy, b, color: cssColor(code), tun: isTun, queue: isQ, wait: !!trip.waiting });
       if (typeof v.delay === "number" && !trip.waiting) { delays.push(v.delay); if (v.delay < 120) onTime++; }
-      if (isQ) queue++; if (isTun) tun++;
+      if (isQ) queue++; if (isTun) tun++; if (detourOf(v)) detours++;
     }
     for (const k of [...shown.keys()]) if (!targets.some(t => t.key === k)) shown.delete(k);
     // HUD
@@ -507,6 +507,7 @@
       stat("SNITT FORSINK.", `${avg >= 0 ? "+" : ""}${avg.toFixed(1).replace(".", ",")} MIN`, avg >= 3 ? "warn" : "") +
       stat("I KØ", String(queue), queue ? "warn" : "") +
       stat("I TUNNEL", String(tun), tun ? "tun" : "") +
+      (detours ? stat("OMKJØRING", String(detours), "warn") : "") +
       `<div class="gstat"><b>${pct == null ? "–" : pct + "%"}</b><span>I RUTE</span><div class="gbar-t"><div class="gbar-f" style="width:${pct ?? 0}%;background:${pct == null ? "#55627e" : pct >= 80 ? "#6ad36a" : pct >= 60 ? "#ffd04d" : "#ff6b5a"}"></div></div></div>`;
     kick();
   }

@@ -293,13 +293,16 @@ const TIMETABLE_FIELDS = `serviceJourney { id } vehicleId vehicleStatus cancella
 const TIMETABLES_MS = 60 * 1000;
 const GONE_MS = 15 * 60 * 1000;      // no report for this long: the bus is no longer in service
 const UPCOMING_MS = 90 * 60 * 1000;  // show departures this far ahead
-const LINE_QUERY = `query($id: ID!) { line(id: $id) {
+const LINE_QUERY_BASIC = `query($id: ID!) { line(id: $id) {
   id publicCode
   journeyPatterns { id directionType
     quays { id name latitude longitude stopPlace { id name } }
     pointsOnLink { points }
   }
 } }`;
+// With the trips of each route variant, to tell the regular route from rare detours
+const LINE_QUERY = LINE_QUERY_BASIC.replace("pointsOnLink { points }", "pointsOnLink { points }\n    serviceJourneys { id }");
+let lineQuery = LINE_QUERY;
 // Deviation messages (SIRI-SX) for one line; the same messages the Skyss app shows.
 const SITUATION_FIELDS = `situations {
   id reportType
@@ -534,20 +537,49 @@ const isStale = (v, now) => now - (history.get(keyOf(v))?.lastUpd ?? Date.parse(
 function buildRoute(code, line) {
   const pats = (line?.journeyPatterns || []).filter(p => p.quays?.length > 1);
   if (!pats.length) return { error: "Fant ingen stopp for linjen." };
-  const pick = list => list.reduce((a, b) => (b.quays.length > a.quays.length ? b : a));
+  // The regular route is the variant with the most trips (most stops if trips are unknown);
+  // variants with few trips (under 15 % of the busiest) are detours, e.g. 26 along Sandviken.
+  const trips = p => Array.isArray(p.serviceJourneys) ? p.serviceJourneys.length : null;
+  const known = pats.some(p => trips(p) != null), most = Math.max(1, ...pats.map(p => trips(p) ?? 0));
+  const score = p => known ? (trips(p) ?? 0) * 1000 + p.quays.length : p.quays.length;
+  const pick = list => list.reduce((a, b) => (score(b) > score(a) ? b : a));
   const outbound = pats.filter(p => p.directionType === "outbound");
-  const main = buildPattern(code, pick(outbound.length ? outbound : pats));
+  const first = pick(outbound.length ? outbound : pats);
+  const main = buildPattern(code, first);
   const sig = p => p.quays.map(q => q.stopPlace?.id || norm(q.name)).join(">");
-  const seen = new Set([sig(pick(outbound.length ? outbound : pats))]);
+  const seen = new Set([sig(first)]);
   main.variants = [];
-  for (const p of [...pats].sort((a, b) => b.quays.length - a.quays.length)) {
+  for (const p of [...pats].sort((a, b) => score(b) - score(a))) {
     const sg = sig(p), rev = sg.split(">").reverse().join(">");
     if (seen.has(sg) || seen.has(rev)) continue;
     seen.add(sg);
-    if (main.variants.length < 12) main.variants.push(buildPattern(code, p));
+    if (main.variants.length >= 12) continue;
+    const v = buildPattern(code, p);
+    v.rare = known && (trips(p) ?? 0) < most * 0.15;
+    main.variants.push(v);
   }
   main.tunnelNames = tunnelNamesOf(main);
   return main;
+}
+const regularPatterns = r => allPatterns(r).filter(p => !p.rare);
+// A bus well away from all the line's regular variants but on a rare one is on a detour
+function detourOf(v) {
+  const r = routes.get(v.line?.publicCode);
+  const rare = allPatterns(r).filter(p => p.rare);
+  if (!rare.length || !v.location) return null;
+  const pos = posOf(v);
+  if (regularPatterns(r).some(p => project(p, pos).dist < 250)) return null;
+  let best = null;
+  for (const p of rare) {
+    const pr = project(p, pos);
+    if (pr.dist < 150 && (!best || pr.dist < best.dist)) best = { dist: pr.dist, p };
+  }
+  if (!best) return null;
+  // name it by its nearest stop that the regular route doesn't serve
+  const regular = new Set(regularPatterns(r).flatMap(p => p.quays.map(q => norm(q.spName || q.name))));
+  const own = best.p.quays.filter(q => !regular.has(norm(q.spName || q.name)));
+  const near = (own.length ? own : best.p.quays).reduce((a, q) => (dist(pos, q.pos) < dist(pos, a.pos) ? q : a));
+  return { via: near.spName || near.name };
 }
 const allPatterns = r => r?.quays ? [r, ...(r.variants || [])] : [];
 const tunnelNamesOf = r => new Set(allPatterns(r).flatMap(p => (p.tunnels || []).map(t => t.name)));
@@ -663,15 +695,19 @@ async function loadRoute(code) {
   routes.set(code, { loading: true });
   const sample = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef);
   const id = sample?.line.lineRef || `SKY:Line:${code}`;
+  const usedQuery = lineQuery;
   try {
     const res = await fetch(JOURNEY_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
-      body: JSON.stringify({ query: LINE_QUERY, variables: { id } })
+      body: JSON.stringify({ query: usedQuery, variables: { id } })
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const json = await res.json();
-    if (json.errors?.length) throw new Error(json.errors[0].message);
+    if (json.errors?.length && !json.data?.line && usedQuery !== LINE_QUERY_BASIC) {   // trip counts refused: do without
+      lineQuery = LINE_QUERY_BASIC; routes.delete(code); return loadRoute(code);
+    }
+    if (json.errors?.length && !json.data?.line) throw new Error(json.errors[0].message);
     routes.set(code, buildRoute(code, json.data?.line));
   } catch (e) {
     routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).` });
@@ -765,6 +801,7 @@ function popupFor(v, g, now) {
   const lastFix = h ? now - h.movedAt : now - Date.parse(v.lastUpdated);
   return `<b>${esc(v.line?.publicCode)}</b> mot ${esc(v.destinationName || "ukjent")}<br>
     ${g ? `<span style="color:var(--tunnel);font-weight:600">${esc(tunnelText(g))}</span><br>` : ""}
+    ${(() => { const det = detourOf(v); return det ? `<span style="color:var(--warn);font-weight:600">Omkjøring via ${esc(det.via)}</span><br>` : ""; })()}
     ${(() => { const t = tripInfo(v, now); return t.waiting ? `<i>${esc(waitText(t))}</i><br>` : t.next ? `Neste tur: ${esc(clock(t.next.expDep))} fra ${esc(t.next.origin)}<br>` : ""; })()}
     ${(() => { const mo = motionOf(v, now, g); return mo ? `<span${mo.state === "queue" ? ' style="color:var(--warn);font-weight:600"' : ""}>${esc(motionText(mo))}</span><br>` : ""; })()}
     ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
@@ -797,7 +834,7 @@ function renderMap(now) {
     const r = routes.get(code);
     if (!active.has(code) || !r?.poly || routeLayers.has(code)) continue;
     const color = getComputedStyle(document.documentElement).getPropertyValue(`--c${colorIdx(code)}`).trim();
-    const layer = L.polyline(allPatterns(r).map(p => p.poly), { color, weight: 3, opacity: .35, interactive: false }).addTo(map);
+    const layer = L.polyline(regularPatterns(r).map(p => p.poly), { color, weight: 3, opacity: .35, interactive: false }).addTo(map);
     layer._bbColor = colorIdx(code);
     routeLayers.set(code, layer);
   }
@@ -863,7 +900,7 @@ function buildNetwork(codes) {
   // (e.g. line 26 along Sandviken and through Fløyfjellstunnelen); shared stretches merge.
   const patternsFor = code => {
     const out = [], covered = new Set();
-    for (const p of allPatterns(routes.get(code))) {
+    for (const p of regularPatterns(routes.get(code))) {
       const keys = p.quays.map(q => q.sp || "n:" + norm(q.name));
       if (out.length && keys.every(k => covered.has(k))) continue;
       keys.forEach(k => covered.add(k)); out.push(p);
@@ -1269,13 +1306,13 @@ function renderList(now) {
     list.appendChild(li);
   }
   for (const v of favs) {
-    const d = delayInfo(v.delay), g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now);
+    const d = delayInfo(v.delay), g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), det = detourOf(v);
     const h = history.get(keyOf(v));
     const tun = g && !g.overdue;
     const li = document.createElement("li"); li.tabIndex = 0;
     li.innerHTML = `<div class="badge ${tun ? "tun" : ""}" style="--c:${colorFor(v.line.publicCode)}">${esc(v.line.publicCode)}</div>
       <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
-      <div class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" ? "queue" : ""}">${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
+      <div class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" || det ? "queue" : ""}">${det && !trip.waiting ? esc(`Omkjøring via ${det.via} · `) : ""}${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
       <div class="delay ${d.cls}">${esc(d.text)}</div>`;
     li.onclick = () => { focusVehicle(keyOf(v)); openBus(keyOf(v)); };
     li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); openBus(keyOf(v)); } };
@@ -1698,7 +1735,9 @@ function renderBus(now) {
   }
   const code = v.line?.publicCode ?? "?", h = history.get(busKey);
   const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), d = delayInfo(v.delay);
-  const state = g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
+  const det = detourOf(v);
+  const state = det && !trip.waiting ? { cls: "queue", text: `Omkjøring via ${det.via}` + (mo ? ` · ${motionText(mo)}` : "") }
+    : g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
     : mo ? { cls: mo.state === "queue" ? "queue" : "", text: motionText(mo) } : { cls: "", text: "Underveis" };
   const lastRep = h?.lastUpd ?? Date.parse(v.lastUpdated);
   const occ = occText(v.occupancyStatus);

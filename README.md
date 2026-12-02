@@ -107,8 +107,11 @@ Both files load only the first time the view is opened.
 
 ## Route variants
 
-A line can have several route variants (line 26 runs both along Sandviken and through
-Fløyfjellstunnelen). The longest outbound variant is the main route used by the line map; all
-variants count for which tunnels a line uses, for stops (queue vs. at a stop), for termini, and
-for the route lines drawn on the map, in 3D and in the game. In 3D, shop and café icons are hidden
+A line can have several route variants. The main route is the outbound variant with the most
+trips (from Entur's Journey Planner, `serviceJourneys` per journey pattern; most stops if that is
+unavailable). Variants with under 15 % of the busiest variant's trips are treated as detours (e.g.
+line 26 along Sandviken instead of through Fløyfjellstunnelen): they are not drawn as routes or
+tracks, and a bus following one, well away from the regular route, is marked "Omkjøring via …"
+(list, map bubble, bus window, game HUD). All variants still count for tunnels, stops and termini;
+regular variants (e.g. a stop served in one direction only) are drawn. In 3D, shop and café icons are hidden
 (street names and public transport stops stay).
