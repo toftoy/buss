@@ -1,11 +1,13 @@
 # Bussene i Bergen
 
-Live map of Skyss buses in Bergen, with lines 12, 19, 26 and 27 highlighted.
+Live map of Skyss buses in Bergen. Lines 12, 19, 26 and 27 are highlighted by default; you can
+add or remove lines (up to 8, one colour each) in the panel, or from a grey bus's popup. The choice
+is remembered in the browser. "Vis alle andre linjer" shows every other Skyss bus in grey.
 
 Live: https://toftoy.github.io/buss/ (GitHub Pages, served from `main`). You can also open `index.html` directly in a browser.
 Positions come from Entur's open real-time vehicle API
 (`api.entur.io/realtime/v2/vehicles/graphql`, codespace `SKY`) and refresh every 10 seconds.
-No API key is needed. To change the favourite lines, edit `FAVORITES` at the top of the script.
+No API key is needed.
 
 ## Views
 

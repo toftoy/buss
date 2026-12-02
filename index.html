@@ -19,10 +19,9 @@
   --late: #b4431f;
   --early: #2b5fa6;
   --tunnel: #6b5a3a;
-  --l12: #c2410c;
-  --l19: #7c3aed;
-  --l26: #0e7490;
-  --l27: #be185d;
+  /* line colours, handed out in order as lines are added */
+  --c0: #c2410c; --c1: #7c3aed; --c2: #0e7490; --c3: #be185d;
+  --c4: #1d4ed8; --c5: #4d7c0f; --c6: #a16207; --c7: #b91c1c;
   --other: #7d8a84;
   --display: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
   --body: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -32,7 +31,8 @@
   :root {
     --bg: #101513; --panel: #171e1b; --fg: #e6ece9; --muted: #95a39c; --line: #2a3430;
     --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a;
-    --l12: #fb923c; --l19: #a78bfa; --l26: #22b8cf; --l27: #f472b6; --other: #6b7872;
+    --c0: #fb923c; --c1: #a78bfa; --c2: #22b8cf; --c3: #f472b6; --c4: #60a5fa; --c5: #a3c94a; --c6: #e0b24a; --c7: #f87171;
+    --other: #6b7872;
     color-scheme: dark;
   }
 }
@@ -55,6 +55,17 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .seg button { font: 600 13px var(--body); border: 0; border-radius: 5px; padding: 7px 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--fg); color: var(--panel); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chipgrp { display: inline-flex; }
+.chipgrp .chip { border-radius: 6px 0 0 6px; }
+.rm { font: 600 15px/1 var(--body); border: 2px solid var(--c); border-left: 0; color: var(--c); background: transparent; border-radius: 0 6px 6px 0; padding: 0 8px; cursor: pointer; }
+.rm:hover { background: color-mix(in srgb, var(--c) 15%, transparent); }
+.add { display: flex; gap: 6px; margin-top: 8px; }
+.add input { flex: 1; min-width: 0; font: 14px var(--body); padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.add button, .linkbtn { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); padding: 7px 12px; cursor: pointer; }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; font-weight: 500; font-size: 12px; }
+.hint { font-size: 12px; color: var(--muted); margin-top: 6px; min-height: 0; }
+.hint:empty { display: none; }
+.popadd { margin-top: 6px; font: 600 12px var(--body); border: 1px solid currentColor; background: none; color: inherit; border-radius: 5px; padding: 4px 8px; cursor: pointer; }
 .chip { font: 700 16px/1 var(--display); border: 2px solid var(--c); color: var(--c); background: transparent; border-radius: 6px; padding: 6px 10px; cursor: pointer; min-width: 44px; }
 .chip[aria-pressed="true"] { background: var(--c); color: #fff; }
 .chip:focus-visible, button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
@@ -141,8 +152,15 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
   <div>
     <div class="section-label">Mine linjer</div>
     <div class="chips" id="chips" style="margin-top:6px"></div>
+    <form class="add" id="addForm" autocomplete="off">
+      <input id="addLine" list="lineOptions" inputmode="numeric" maxlength="6" placeholder="Legg til linje, f.eks. 3" aria-label="Linjenummer">
+      <button type="submit">Legg til</button>
+    </form>
+    <datalist id="lineOptions"></datalist>
+    <div class="hint" id="addHint" aria-live="polite"></div>
+    <button type="button" class="linkbtn" id="resetLines" style="margin-top:6px">Tilbakestill til 12, 19, 26 og 27</button>
   </div>
-  <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> Vis alle andre busser også (grå)</label>
+  <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> <span id="showAllText">Vis alle andre linjer også (grå)</span></label>
   <div class="section-label" id="listLabel">På veien nå</div>
   <ul id="list"></ul>
   <div class="foot">Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
@@ -155,7 +173,8 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 // ---------- Settings ----------
-const FAVORITES = ["12", "19", "26", "27"];
+const DEFAULT_LINES = ["12", "19", "26", "27"];
+const MAX_LINES = 8;   // one colour each
 const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
 const JOURNEY_URL = "https://api.entur.io/journey-planner/v3/graphql";
 const CLIENT_NAME = "privat-bergen-bussmap";
@@ -185,7 +204,10 @@ const LINE_QUERY = `query($id: ID!) { line(id: $id) {
 } }`;
 
 // ---------- Small helpers ----------
-const colorFor = code => FAVORITES.includes(code) ? `var(--l${code})` : "var(--other)";
+const byCode = (a, b) => String(a).localeCompare(String(b), "nb", { numeric: true });
+const colorIdx = code => myLines.find(l => l.code === code)?.c;
+const colorFor = code => { const i = colorIdx(code); return i == null ? "var(--other)" : `var(--c${i})`; };
+const isMine = code => myLines.some(l => l.code === code);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -236,7 +258,14 @@ function fmtAge(ms) {
 const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9æøå]/g, "");
 
 // ---------- State ----------
-let active = new Set((store.get("bb.active", FAVORITES) || []).filter(c => FAVORITES.includes(c)));
+const defaultLines = () => DEFAULT_LINES.map((code, c) => ({ code, c }));
+let myLines = (() => {
+  const saved = store.get("bb.lines", null);
+  if (!Array.isArray(saved)) return defaultLines();
+  return saved.filter(l => l && typeof l.code === "string" && Number.isInteger(l.c) && l.c >= 0 && l.c < MAX_LINES).slice(0, MAX_LINES);
+})();
+const lineCodes = () => myLines.map(l => l.code).sort(byCode);
+let active = new Set((store.get("bb.active", lineCodes()) || []).filter(isMine));
 let showAll = !!store.get("bb.all", false);
 let view = store.get("bb.view", "map") === "diagram" ? "diagram" : "map";
 const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
@@ -388,14 +417,15 @@ function popupFor(v, g, now) {
   const lastFix = h ? now - h.movedAt : now - Date.parse(v.lastUpdated);
   return `<b>${esc(v.line?.publicCode)}</b> mot ${esc(v.destinationName || "ukjent")}<br>
     ${g ? `<span style="color:var(--tunnel);font-weight:600">${esc(tunnelText(g))}</span><br>` : ""}
-    ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>`;
+    ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
+    ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<br><button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
 }
 function renderMap(now) {
   const seen = new Set();
   for (const v of vehicles.values()) {
     if (!v.location) continue;
     const code = v.line?.publicCode;
-    const fav = FAVORITES.includes(code);
+    const fav = isMine(code);
     if (!(fav ? active.has(code) : showAll)) continue;
     const g = tunnelGuess(v, now);
     const stale = now - (history.get(keyOf(v))?.movedAt ?? Date.parse(v.lastUpdated)) > STALE_MS;
@@ -405,16 +435,20 @@ function renderMap(now) {
     if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
     else m.setLatLng(pos);
     m.setIcon(iconFor(v, fav, stale, g));
-    m.bindPopup(popupFor(v, g, now));
+    if (m.getPopup()) m.setPopupContent(popupFor(v, g, now)); else m.bindPopup(popupFor(v, g, now));
   }
   for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
   // Route lines for active favourites
-  for (const code of FAVORITES) {
-    const r = routes.get(code), on = active.has(code) && r?.poly;
-    if (on && !routeLayers.has(code)) {
-      const color = getComputedStyle(document.documentElement).getPropertyValue(`--l${code}`).trim();
-      routeLayers.set(code, L.polyline(r.poly, { color, weight: 3, opacity: .35, interactive: false }).addTo(map));
-    } else if (!on && routeLayers.has(code)) { map.removeLayer(routeLayers.get(code)); routeLayers.delete(code); }
+  for (const [code, layer] of routeLayers) {
+    if (!(active.has(code) && isMine(code)) || layer._bbColor !== colorIdx(code)) { map.removeLayer(layer); routeLayers.delete(code); }
+  }
+  for (const code of lineCodes()) {
+    const r = routes.get(code);
+    if (!active.has(code) || !r?.poly || routeLayers.has(code)) continue;
+    const color = getComputedStyle(document.documentElement).getPropertyValue(`--c${colorIdx(code)}`).trim();
+    const layer = L.polyline(r.poly, { color, weight: 3, opacity: .35, interactive: false }).addTo(map);
+    layer._bbColor = colorIdx(code);
+    routeLayers.set(code, layer);
   }
 }
 
@@ -422,7 +456,7 @@ function renderMap(now) {
 const ROW = 30, TUN_ROW = 58;
 function renderDiagram(now) {
   const host = document.getElementById("schematic");
-  const codes = FAVORITES.filter(c => active.has(c));
+  const codes = lineCodes().filter(c => active.has(c));
   if (!codes.length) { host.innerHTML = `<p class="diag-note">Velg en linje i panelet for å se linjekartet.</p>`; return; }
   const wrap = document.createElement("div"); wrap.className = "lines";
   for (const code of codes) {
@@ -474,23 +508,63 @@ function renderDiagram(now) {
 function renderChips() {
   const el = document.getElementById("chips");
   el.textContent = "";
-  for (const code of FAVORITES) {
+  for (const code of lineCodes()) {
     const n = [...vehicles.values()].filter(v => v.line?.publicCode === code).length;
+    const grp = document.createElement("span");
+    grp.className = "chipgrp"; grp.style.setProperty("--c", colorFor(code));
     const b = document.createElement("button");
     b.className = "chip"; b.id = "chip-" + code;
-    b.style.setProperty("--c", colorFor(code));
     b.setAttribute("aria-pressed", active.has(code));
-    b.innerHTML = `${code}<small>${n} ${n === 1 ? "buss" : "busser"}</small>`;
-    b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); store.set("bb.active", [...active]); render(); };
-    el.appendChild(b);
+    b.title = active.has(code) ? `Skjul linje ${code}` : `Vis linje ${code}`;
+    b.innerHTML = `${esc(code)}<small>${n} ${n === 1 ? "buss" : "busser"}</small>`;
+    b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); saveLines(); render(); };
+    const x = document.createElement("button");
+    x.className = "rm"; x.textContent = "×"; x.title = x.ariaLabel = `Fjern linje ${code}`;
+    x.setAttribute("aria-label", `Fjern linje ${code}`);
+    x.onclick = () => removeLine(code);
+    grp.append(b, x);
+    el.appendChild(grp);
   }
+  if (!myLines.length) { const p = document.createElement("span"); p.className = "hint"; p.textContent = "Ingen linjer valgt. Legg til en under."; el.appendChild(p); }
+  // Suggestions: lines in traffic right now that are not already chosen
+  const inTraffic = new Map();
+  for (const v of vehicles.values()) { const c = v.line?.publicCode; if (c) inTraffic.set(c, (inTraffic.get(c) || 0) + 1); }
+  const dl = document.getElementById("lineOptions"); dl.textContent = "";
+  for (const c of [...inTraffic.keys()].filter(c => !isMine(c)).sort(byCode)) {
+    const o = document.createElement("option"); o.value = c; o.label = `${inTraffic.get(c)} i trafikk`; dl.appendChild(o);
+  }
+  const others = [...vehicles.values()].filter(v => !isMine(v.line?.publicCode)).length;
+  document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
+  document.getElementById("resetLines").hidden = lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
+}
+function saveLines() { store.set("bb.lines", myLines); store.set("bb.active", [...active]); }
+function addLine(raw) {
+  const code = String(raw || "").trim().toUpperCase();
+  const hint = document.getElementById("addHint");
+  if (!code) return;
+  if (!/^[0-9A-ZÆØÅ]{1,6}$/.test(code)) { hint.textContent = "Skriv bare linjenummeret, for eksempel 3 eller 50E."; return; }
+  if (isMine(code)) { active.add(code); hint.textContent = `Linje ${code} er allerede med.`; saveLines(); render(); return; }
+  if (myLines.length >= MAX_LINES) { hint.textContent = `Du kan ha opptil ${MAX_LINES} linjer. Fjern en først.`; return; }
+  const used = new Set(myLines.map(l => l.c));
+  const c = [...Array(MAX_LINES).keys()].find(i => !used.has(i));
+  myLines.push({ code, c });
+  active.add(code);
+  const running = [...vehicles.values()].some(v => v.line?.publicCode === code);
+  hint.textContent = running ? "" : `Linje ${code} har ingen busser ute akkurat nå. Den vises når den kjører.`;
+  saveLines(); render(); poll();
+}
+function removeLine(code) {
+  myLines = myLines.filter(l => l.code !== code);
+  active.delete(code);
+  document.getElementById("addHint").textContent = "";
+  saveLines(); render();
 }
 function renderList(now) {
   const list = document.getElementById("list");
   list.textContent = "";
   const favs = [...vehicles.values()]
-    .filter(v => FAVORITES.includes(v.line?.publicCode) && active.has(v.line.publicCode) && v.location)
-    .sort((a, b) => Number(a.line.publicCode) - Number(b.line.publicCode) || String(a.destinationName).localeCompare(b.destinationName, "nb"));
+    .filter(v => isMine(v.line?.publicCode) && active.has(v.line.publicCode) && v.location)
+    .sort((a, b) => byCode(a.line.publicCode, b.line.publicCode) || String(a.destinationName).localeCompare(b.destinationName, "nb"));
   document.getElementById("listLabel").textContent = `På veien nå · ${favs.length}`;
   if (!favs.length) {
     const li = document.createElement("li"); li.className = "empty";
@@ -576,7 +650,7 @@ async function poll() {
       const g = tunnelGuess(v, now);
       if (!g || g.overdue) { vehicles.delete(key); history.delete(key); }
     }
-    for (const code of FAVORITES) if (active.has(code)) loadRoute(code);
+    for (const code of lineCodes()) if (active.has(code)) loadRoute(code);
     render();
     setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${fresh.size} busser i trafikk`, "ok");
   } catch (e) {
@@ -589,6 +663,13 @@ async function poll() {
 const showAllEl = document.getElementById("showAll");
 showAllEl.checked = showAll;
 showAllEl.onchange = () => { showAll = showAllEl.checked; store.set("bb.all", showAll); render(); };
+document.getElementById("addForm").onsubmit = e => { e.preventDefault(); const i = document.getElementById("addLine"); addLine(i.value); i.value = ""; };
+document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); document.getElementById("addHint").textContent = ""; saveLines(); render(); };
+// Grey buses on the map get an "add this line" button in their popup
+document.getElementById("map").addEventListener("click", e => {
+  const b = e.target.closest?.(".popadd");
+  if (b) { addLine(b.dataset.code); map.closePopup(); }
+}, true);
 document.getElementById("viewMap").onclick = () => setView("map");
 document.getElementById("viewDiagram").onclick = () => setView("diagram");
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
