@@ -12,8 +12,11 @@ No API key is needed.
 ## Views
 
 - **Kart**: geographic map with route lines for the favourite lines.
-- **Linjekart**: one strip per line, like a metro map. Stops come from Entur's Journey Planner API;
-  buses are placed between stops (↓ towards the last stop, ↑ towards the first).
+- **Linjekart**: a metro-style network map of the chosen lines. Stops come from Entur's Journey
+  Planner API and are merged per stop place, so lines that share stops run side by side and split,
+  meet and cross where they really do. Junctions start from their real positions and are pulled
+  toward horizontal, vertical and 45° directions. Drag to pan, scroll or pinch to zoom. Buses are
+  placed between stops with an arrow showing their direction.
 
 ## Tunnels
 

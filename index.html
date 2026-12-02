@@ -45,7 +45,7 @@ body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--body); dis
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: 16px; padding-block: 16px; gap: 14px; }
 main { position: relative; min-height: 0; min-width: 0; height: 100%; }
 #map { height: 100%; }
-#schematic { height: 100%; overflow: auto; padding: 20px max(16px, env(safe-area-inset-right, 0px)) 40px 20px; }
+#schematic { height: 100%; overflow: hidden; background: var(--bg); }
 h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-wrap: balance; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
 .status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -116,37 +116,35 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .leaflet-popup-content { font: 13px/1.45 var(--body); }
 .leaflet-popup-content b { font-family: var(--display); font-size: 16px; }
 
-/* Line diagram */
-.lines { display: flex; gap: 28px; align-items: flex-start; width: max-content; }
-.col { width: 250px; flex: none; }
-.col-head { display: flex; align-items: center; gap: 10px; position: sticky; top: -20px; background: var(--bg); padding: 4px 0 10px; z-index: 3; }
-.col-head .badge { width: 44px; }
-.col-head .ends { font-size: 12px; color: var(--muted); line-height: 1.35; min-width: 0; }
-.col-head .ends b { color: var(--fg); font-weight: 600; }
-.track { position: relative; }
-.track .rail { position: absolute; left: 62px; width: 6px; border-radius: 3px; background: var(--c); }
-.track .rail.tun { background: repeating-linear-gradient(to bottom, var(--c) 0 6px, transparent 6px 11px); }
-.track .stop { position: absolute; left: 58px; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--panel); border: 3px solid var(--c); }
-.track .stop.end { width: 18px; height: 18px; margin-top: -9px; left: 56px; }
-.track .name { position: absolute; left: 82px; right: 0; transform: translateY(-50%); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track .name.end { font-weight: 700; }
-.track .tunname { position: absolute; left: 82px; transform: translateY(-50%); font-size: 11px; font-weight: 600; color: var(--tunnel); font-style: italic; }
-.track .vb { position: absolute; width: 22px; height: 22px; margin-top: -11px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center;
-  font: 700 13px/1 var(--display); border: 2px solid var(--bg); cursor: pointer; padding: 0; z-index: 2; }
-.track .vb.down { left: 34px; } .track .vb.up { left: 8px; }
-.track .vb.tun { background: var(--bg); color: var(--c); border: 2px dashed var(--c); }
-.track .vb.stale { opacity: .45; }
-.lane-key { font-size: 11px; color: var(--muted); display: flex; gap: 10px; margin-bottom: 8px; }
-.diag-note { color: var(--muted); font-size: 13px; max-width: 60ch; }
-@media (prefers-reduced-motion: no-preference) { .track .vb { transition: top .9s linear; } }
-
+/* Network map */
+#schematic { position: relative; }
+.netmap { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
+.netmap:active { cursor: grabbing; }
+.netmap .lbl { font: 500 11px var(--body); fill: var(--fg); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+.netmap .lbl.imp { font-weight: 700; font-size: 12px; }
+.netmap .ring { fill: var(--bg); }
+.netmap .pill-o { stroke: var(--fg); }
+.netmap .pill-i { stroke: var(--bg); }
+.netmap .tun-dash { stroke: var(--bg); }
+.netmap .tun-label { font: italic 600 11px var(--body); fill: var(--tunnel); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.nbus { cursor: pointer; outline: none; }
+.nbus .nb-dot { fill: var(--c); stroke: var(--bg); stroke-width: 2.5; }
+.nbus .nb-arrow { fill: var(--c); }
+.nbus .nb-txt { font: 700 10px var(--display); fill: #fff; text-anchor: middle; pointer-events: none; }
+.nbus.tun .nb-dot { fill: var(--bg); stroke: var(--c); stroke-dasharray: 3 3; }
+.nbus.tun .nb-txt { fill: var(--c); }
+.nbus.stale { opacity: .45; }
+.nbus:focus-visible .nb-dot { stroke: var(--fg); }
+.diag-note { color: var(--muted); font-size: 13px; max-width: 60ch; position: absolute; top: 12px; left: 16px; margin: 0; background: var(--bg); padding: 4px 8px; border-radius: 6px; }
+.diag-ctl { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.diag-ctl button { width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: 600 18px/1 var(--body); cursor: pointer; }
+.diag-ctl button.fit { font-size: 11px; }
 @media (max-width: 720px) {
   body { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   main { grid-row: 1; }
   #panel { grid-row: 2; border-right: 0; border-top: 1px solid var(--line); max-height: 48vh;
     padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); gap: 10px; }
   h1 { font-size: 22px; }
-  .col { width: 220px; }
   .alerts { max-height: 20vh; }
 }
 @media (prefers-reduced-motion: no-preference) { .leaflet-marker-icon { transition: transform .9s linear; } .leaflet-zoom-anim .leaflet-marker-icon { transition: none; } }
@@ -183,7 +181,9 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 </aside>
 <main>
   <div id="map" role="region" aria-label="Kart over Bergen med busser"></div>
-  <div id="schematic" role="region" aria-label="Linjekart" hidden></div>
+  <div id="schematic" role="region" aria-label="Linjekart" hidden>
+    <div class="diag-ctl"><button type="button" id="zin" aria-label="Zoom inn">+</button><button type="button" id="zout" aria-label="Zoom ut">−</button><button type="button" class="fit" id="zfit" aria-label="Vis hele kartet">Alt</button></div>
+  </div>
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -214,7 +214,7 @@ const VEHICLES_QUERY = `{ vehicles(codespaceId: "SKY") {
 const LINE_QUERY = `query($id: ID!) { line(id: $id) {
   id publicCode
   journeyPatterns { id directionType
-    quays { id name latitude longitude }
+    quays { id name latitude longitude stopPlace { id name } }
     pointsOnLink { points }
   }
 } }`;
@@ -334,7 +334,7 @@ function buildRoute(code, line) {
   const pick = list => list.reduce((a, b) => (b.quays.length > a.quays.length ? b : a));
   const outbound = pats.filter(p => p.directionType === "outbound");
   const pat = pick(outbound.length ? outbound : pats);
-  const quays = pat.quays.filter(q => q.latitude != null).map(q => ({ name: q.name, pos: [q.latitude, q.longitude] }));
+  const quays = pat.quays.filter(q => q.latitude != null).map(q => ({ name: q.name, pos: [q.latitude, q.longitude], sp: q.stopPlace?.id, spName: q.stopPlace?.name }));
   let poly = pat.pointsOnLink?.points ? decodePolyline(pat.pointsOnLink.points) : [];
   if (poly.length < 2) poly = quays.map(q => q.pos);
   const pxy = poly.map(xy), cum = [0];
@@ -478,56 +478,367 @@ function renderMap(now) {
   }
 }
 
-// ---------- Line diagram ----------
-const ROW = 30, TUN_ROW = 58;
+// ---------- Network map (metro style) ----------
+// Lines that share stops are drawn side by side; stops are merged per stop place, so lines meet,
+// split and cross where they really do. Junctions are laid out from geography, then pulled
+// toward horizontal, vertical and 45° directions.
+const GAP = 34;                 // px between neighbouring stops
+const LINE_W = 6, LINE_SEP = 7.5;
+let net = null, netKey = "";
+const vb = { x: 0, y: 0, w: 1000, h: 1000, fitted: false };
+const SVGNS = "http://www.w3.org/2000/svg";
+const ek = (a, b) => a < b ? a + "|" + b : b + "|" + a;
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const plen = pts => { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return L; };
+function pointAt(pts, t) {
+  for (let i = 1; i < pts.length; i++) {
+    const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (t <= L || i === pts.length - 1) {
+      const f = L ? Math.max(0, Math.min(1, t / L)) : 0;
+      return { p: [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f],
+               dir: L ? [(pts[i][0] - pts[i - 1][0]) / L, (pts[i][1] - pts[i - 1][1]) / L] : [1, 0] };
+    }
+    t -= L;
+  }
+  return { p: pts[0], dir: [1, 0] };
+}
+function subPath(pts, t0, t1) {
+  const out = [pointAt(pts, t0).p]; let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    acc += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (acc > t0 + 0.01 && acc < t1 - 0.01) out.push(pts[i]);
+  }
+  out.push(pointAt(pts, t1).p);
+  return out;
+}
+function offsetPath(pts, o) {
+  if (!o) return pts.map(p => p.slice());
+  const nrm = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1; return [-dy / L, dx / L]; };
+  return pts.map((p, i) => {
+    const n1 = i > 0 ? nrm(pts[i - 1], p) : null, n2 = i < pts.length - 1 ? nrm(p, pts[i + 1]) : null;
+    if (!n1 || !n2) { const n = n1 || n2; return [p[0] + n[0] * o, p[1] + n[1] * o]; }
+    let m = [n1[0] + n2[0], n1[1] + n2[1]]; const ml = Math.hypot(...m) || 1; m = [m[0] / ml, m[1] / ml];
+    const s = o / Math.max(0.35, m[0] * n1[0] + m[1] * n1[1]);
+    return [p[0] + m[0] * s, p[1] + m[1] * s];
+  });
+}
+// Octilinear route between two junctions: straight, then 45°, then straight.
+function elbow(A, B) {
+  const dx = B[0] - A[0], dy = B[1] - A[1], ax = Math.abs(dx), ay = Math.abs(dy), mx = Math.max(ax, ay), mn = Math.min(ax, ay);
+  if (mx < 1 || mn < 0.06 * mx || Math.abs(ax - ay) < 0.06 * mx) return [A, B];
+  const sx = Math.sign(dx), sy = Math.sign(dy), half = (mx - mn) / 2;
+  const st = ax > ay ? [sx * half, 0] : [0, sy * half];
+  const P1 = [A[0] + st[0], A[1] + st[1]], P2 = [P1[0] + sx * mn, P1[1] + sy * mn];
+  return [A, P1, P2, B];
+}
+
+function buildNetwork(codes) {
+  const nodes = new Map(), lines = [];
+  for (const code of codes) {
+    const r = routes.get(code);
+    if (!r?.quays) continue;
+    const seq = [], quayToSeq = [];
+    r.quays.forEach(q => {
+      const k = q.sp || "n:" + norm(q.name);
+      if (!nodes.has(k)) nodes.set(k, { key: k, name: q.spName || q.name, gx: 0, gy: 0, n: 0, lines: new Set() });
+      const nd = nodes.get(k), p = xy(q.pos);
+      nd.gx += p[0]; nd.gy += p[1]; nd.n++; nd.lines.add(code);
+      if (!seq.length || seq.at(-1) !== k) seq.push(k);
+      quayToSeq.push(seq.length - 1);
+    });
+    if (seq.length > 1) lines.push({ code, route: r, seq, quayToSeq });
+  }
+  if (!lines.length) return null;
+  const edges = new Map(), nbrs = new Map(), terminals = new Set();
+  for (const L of lines) {
+    terminals.add(L.seq[0]); terminals.add(L.seq.at(-1));
+    for (let i = 0; i < L.seq.length - 1; i++) {
+      const a = L.seq[i], b = L.seq[i + 1], k = ek(a, b);
+      if (!edges.has(k)) edges.set(k, { a, b, lines: new Set() });
+      edges.get(k).lines.add(L.code);
+      for (const [x, y] of [[a, b], [b, a]]) { if (!nbrs.has(x)) nbrs.set(x, new Set()); nbrs.get(x).add(y); }
+    }
+  }
+  const lineSetKey = e => [...e.lines].sort(byCode).join();
+  const forced = new Set();
+  const isKey = k => {
+    const nb = nbrs.get(k);
+    if (!nb || nb.size !== 2 || terminals.has(k) || forced.has(k)) return true;
+    const [x, y] = [...nb];
+    return lineSetKey(edges.get(ek(k, x))) !== lineSetKey(edges.get(ek(k, y)));
+  };
+  // Chains: runs of stops between junctions that carry the same set of lines
+  const chains = [], used = new Set();
+  const walk = start => {
+    for (const nb of nbrs.get(start) || []) {
+      if (used.has(ek(start, nb))) continue;
+      const path = [start]; let prev = start, cur = nb, guard = 0;
+      used.add(ek(start, nb));
+      while (!isKey(cur) && guard++ < nodes.size + 2) {
+        path.push(cur);
+        const next = [...nbrs.get(cur)].find(x => x !== prev);
+        if (next == null || used.has(ek(cur, next))) break;
+        used.add(ek(cur, next)); prev = cur; cur = next;
+      }
+      path.push(cur);
+      chains.push({ nodes: path, lines: [...edges.get(ek(path[0], path[1])).lines].sort(byCode) });
+    }
+  };
+  for (const k of nodes.keys()) if (isKey(k)) walk(k);
+  for (const [k, e] of edges) if (!used.has(k)) { forced.add(e.a); walk(e.a); }   // loops without junctions
+
+  // Lay out the junctions
+  const keys = [...new Set(chains.flatMap(c => [c.nodes[0], c.nodes.at(-1)]))];
+  const geo = k => { const n = nodes.get(k); return [n.gx / n.n, -n.gy / n.n]; };
+  const ratios = chains.map(c => { const d = Math.hypot(...sub(geo(c.nodes.at(-1)), geo(c.nodes[0]))); return d > 1 ? (c.nodes.length - 1) * GAP / d : null; }).filter(Boolean).sort((a, b) => a - b);
+  const scale = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0.1;
+  const P = new Map(keys.map(k => { const g = geo(k); return [k, [g[0] * scale, g[1] * scale]]; }));
+  const G = new Map(keys.map(k => [k, P.get(k).slice()]));
+  const ks = keys.map(k => P.get(k));
+  for (let it = 0; it < 700; it++) {
+    for (const c of chains) {
+      const a = P.get(c.nodes[0]), b = P.get(c.nodes.at(-1));
+      if (a === b) continue;
+      const v = sub(b, a), ang = Math.atan2(v[1], v[0]), snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+      const L = (c.nodes.length - 1) * GAP, corr = [(Math.cos(snap) * L - v[0]) * 0.06, (Math.sin(snap) * L - v[1]) * 0.06];
+      a[0] -= corr[0] / 2; a[1] -= corr[1] / 2; b[0] += corr[0] / 2; b[1] += corr[1] / 2;
+    }
+    for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
+      const v = sub(ks[j], ks[i]); let d = Math.hypot(...v); const min = 1.6 * GAP;
+      if (d >= min) continue;
+      if (d < 0.01) { v[0] = 1; v[1] = 0.5; d = 1.1; }
+      const f = (min - d) / d * 0.25;
+      ks[i][0] -= v[0] * f; ks[i][1] -= v[1] * f; ks[j][0] += v[0] * f; ks[j][1] += v[1] * f;
+    }
+    for (const k of keys) { const p = P.get(k), g = G.get(k); p[0] += (g[0] - p[0]) * 0.003; p[1] += (g[1] - p[1]) * 0.003; }
+  }
+  // Final pass: walk out from the busiest junction and set each nearly-octilinear stretch exactly
+  // straight. Stretches that close a loop keep their position and get a bend instead.
+  const adj = new Map(keys.map(k => [k, []]));
+  for (const c of chains) { const a = c.nodes[0], b = c.nodes.at(-1); if (a !== b) { adj.get(a).push([b, c]); adj.get(b).push([a, c]); } }
+  const seen = new Set();
+  for (const root of [...keys].sort((x, y) => adj.get(y).length - adj.get(x).length)) {
+    if (seen.has(root)) continue;
+    seen.add(root); const queue = [root];
+    while (queue.length) {
+      const cur = queue.shift(), pc = P.get(cur);
+      for (const [other, c] of adj.get(cur)) {
+        if (seen.has(other)) continue;
+        seen.add(other); queue.push(other);
+        const po = P.get(other), v = sub(po, pc), ang = Math.atan2(v[1], v[0]);
+        const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+        if (Math.abs(ang - snap) > 0.4) continue;
+        const L = Math.max(Math.hypot(...v), (c.nodes.length - 1) * GAP * 0.75);
+        po[0] = pc[0] + Math.cos(snap) * L; po[1] = pc[1] + Math.sin(snap) * L;
+      }
+    }
+  }
+  // Geometry per chain and per line within it
+  const edgeAt = new Map();
+  for (const c of chains) {
+    c.path = elbow(P.get(c.nodes[0]), P.get(c.nodes.at(-1)));
+    if (c.nodes[0] === c.nodes.at(-1)) c.path = [P.get(c.nodes[0]), [P.get(c.nodes[0])[0] + GAP, P.get(c.nodes[0])[1] + GAP * (c.nodes.length - 1) / 2], P.get(c.nodes[0])];
+    c.off = new Map(c.lines.map((code, i) => [code, offsetPath(c.path, (i - (c.lines.length - 1) / 2) * LINE_SEP)]));
+    for (let j = 0; j < c.nodes.length - 1; j++) edgeAt.set(c.nodes[j] + ">" + c.nodes[j + 1], { c, j, rev: false }), edgeAt.set(c.nodes[j + 1] + ">" + c.nodes[j], { c, j, rev: true });
+  }
+  for (const L of lines) {
+    // One drawn path per line; seqArc[i] = distance along it to stop i
+    const path = [], seqArc = []; let acc = 0;
+    const step = p => { if (path.length) acc += Math.hypot(p[0] - path.at(-1)[0], p[1] - path.at(-1)[1]); path.push(p); };
+    for (let i = 0; i < L.seq.length - 1; i++) {
+      const e = edgeAt.get(L.seq[i] + ">" + L.seq[i + 1]);
+      let part;
+      if (!e) part = path.length ? [path.at(-1)] : [[0, 0]];
+      else {
+        const op = e.c.off.get(L.code) || e.c.path, tot = plen(op), segs = e.c.nodes.length - 1;
+        part = subPath(op, tot * e.j / segs, tot * (e.j + 1) / segs);
+        if (e.rev) part.reverse();
+      }
+      step(part[0]); seqArc.push(acc);
+      for (const p of part.slice(1)) step(p);
+    }
+    seqArc.push(acc);
+    L.path = path; L.seqArc = seqArc;
+    L.stopPts = seqArc.map(t => pointAt(path, t));
+  }
+  return { nodes, lines, chains, terminals };
+}
+
 function renderDiagram(now) {
   const host = document.getElementById("schematic");
   const codes = lineCodes().filter(c => active.has(c));
-  if (!codes.length) { host.innerHTML = `<p class="diag-note">Velg en linje i panelet for å se linjekartet.</p>`; return; }
-  const wrap = document.createElement("div"); wrap.className = "lines";
-  for (const code of codes) {
-    const r = routes.get(code);
-    const col = document.createElement("section"); col.className = "col"; col.style.setProperty("--c", colorFor(code));
-    if (!r || r.loading) { col.innerHTML = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends">Henter stopp …</div></div>`; wrap.appendChild(col); continue; }
-    if (r.error) { col.innerHTML = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends">${esc(r.error)}</div></div>`; wrap.appendChild(col); continue; }
-    const q = r.quays;
-    // y position of each stop: tunnel gaps get extra room
-    const tunGap = i => r.tunnels.find(t => q[i].d < t.d1 && q[i + 1].d > t.d0);
-    const ys = [0];
-    for (let i = 0; i < q.length - 1; i++) ys.push(ys[i] + (tunGap(i) ? TUN_ROW : ROW));
-    const yAt = f => { const i = Math.min(Math.floor(f), q.length - 1); return i >= q.length - 1 ? ys[i] : ys[i] + (ys[i + 1] - ys[i]) * (f - i); };
-
-    let html = `<div class="col-head"><div class="badge">${esc(code)}</div><div class="ends"><b>${esc(q[0].name)}</b><br>↕ <b>${esc(q.at(-1).name)}</b></div></div>
-      <div class="lane-key"><span>↑ mot ${esc(q[0].name)}</span><span>↓ mot ${esc(q.at(-1).name)}</span></div>
-      <div class="track" style="height:${ys.at(-1) + 20}px;margin-top:10px">`;
-    for (let i = 0; i < q.length - 1; i++) {
-      const t = tunGap(i);
-      html += `<div class="rail ${t ? "tun" : ""}" style="top:${ys[i]}px;height:${ys[i + 1] - ys[i]}px"></div>`;
-      if (t) html += `<div class="tunname" style="top:${(ys[i] + ys[i + 1]) / 2}px">${esc(t.name)}</div>`;
-    }
-    q.forEach((s, i) => {
-      const end = i === 0 || i === q.length - 1 ? "end" : "";
-      html += `<div class="stop ${end}" style="top:${ys[i]}px"></div><div class="name ${end}" style="top:${ys[i]}px" title="${esc(s.name)}">${esc(s.name)}</div>`;
-    });
-    for (const v of vehicles.values()) {
-      if (v.line?.publicCode !== code || !v.location) continue;
-      const g = tunnelGuess(v, now);
-      const pr = project(r, displayPos(v, g));
-      if (pr.dist > 400) continue;
-      const dir = directionOn(r, v, project(r, posOf(v)));
-      const stale = !g && now - (history.get(keyOf(v))?.movedAt ?? 0) > STALE_MS;
-      const tun = g && !g.overdue;
-      const tip = `${code} mot ${v.destinationName || "ukjent"}${g ? " – " + tunnelText(g) : ""}`;
-      html += `<button class="vb ${dir > 0 ? "down" : "up"} ${tun ? "tun" : ""} ${stale ? "stale" : ""}" style="top:${yAt(stopIndexAt(r, pr.d)).toFixed(1)}px"
-        data-key="${esc(keyOf(v))}" title="${esc(tip)}" aria-label="${esc(tip)}">${dir > 0 ? "↓" : "↑"}</button>`;
-    }
-    html += `</div>`;
-    col.innerHTML = html;
-    wrap.appendChild(col);
+  const pending = codes.filter(c => !routes.get(c) || routes.get(c).loading);
+  const failed = codes.filter(c => routes.get(c)?.error);
+  const ready = codes.filter(c => routes.get(c)?.quays);
+  const key = ready.join() + "#" + lineCodes().map(c => c + colorIdx(c)).join();
+  let svg = host.querySelector("svg");
+  const note = host.querySelector(".diag-note") || Object.assign(document.createElement("p"), { className: "diag-note" });
+  note.textContent = !codes.length ? "Velg en linje i panelet for å se linjekartet."
+    : pending.length && !ready.length ? "Henter stopp …"
+    : failed.length ? `Fikk ikke hentet stoppene for linje ${failed.join(", ")}.` : "";
+  note.hidden = !note.textContent;
+  if (!note.isConnected) host.appendChild(note);
+  if (!ready.length) { svg?.remove(); net = null; netKey = ""; return; }
+  if (key !== netKey) {
+    net = buildNetwork(ready); netKey = key; vb.fitted = false;
+    svg?.remove();
+    svg = drawNetwork(net);
+    host.insertBefore(svg, host.firstChild);
   }
-  host.textContent = "";
-  host.appendChild(wrap);
-  host.querySelectorAll(".vb").forEach(b => b.onclick = () => focusVehicle(b.dataset.key));
+  if (!vb.fitted) fitDiagram();
+  drawBuses(svg.querySelector("#buses"), now);
+}
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const dOf = pts => "M" + pts.map(p => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L");
+
+function drawNetwork(n) {
+  const svg = el("svg", { class: "netmap", role: "img", "aria-label": "Linjekart over valgte linjer" });
+  const gLines = el("g", {}, svg), gTun = el("g", {}, svg), gStops = el("g", {}, svg), gLabels = el("g", {}, svg);
+  el("g", { id: "buses" }, svg);
+  for (const L of n.lines) {
+    el("path", { d: dOf(L.path), fill: "none", style: `stroke:${colorFor(L.code)}`, "stroke-width": LINE_W, "stroke-linejoin": "round", "stroke-linecap": "round" }, gLines);
+    // Tunnel stretches: dashed overlay
+    const q = L.route.quays;
+    for (const t of L.route.tunnels || []) {
+      for (let i = 0; i < q.length - 1; i++) {
+        if (!(q[i].d < t.d1 && q[i + 1].d > t.d0)) continue;
+        const a = L.seqArc[L.quayToSeq[i]], b = L.seqArc[L.quayToSeq[i + 1]];
+        if (b - a < 1) continue;
+        el("path", { d: dOf(subPath(L.path, a, b)), class: "tun-dash", fill: "none", "stroke-width": 2.4, "stroke-dasharray": "5 5" }, gTun);
+        if (!gTun.querySelector(`[data-t="${t.name}"]`)) {
+          const m = pointAt(L.path, (a + b) / 2);
+          const lab = el("text", { x: m.p[0] + 12, y: m.p[1] + 4, class: "tun-label", "data-t": t.name }, gTun);
+          lab.textContent = t.name;
+        }
+      }
+    }
+  }
+  // Stops: a pill across all lines at shared stops, a small ring otherwise
+  const pts = new Map();
+  for (const L of n.lines) L.seq.forEach((k, i) => { if (!pts.has(k)) pts.set(k, []); pts.get(k).push({ ...L.stopPts[i], code: L.code }); });
+  const boxes = [];
+  const order = [...pts.keys()].sort((a, b) => (n.nodes.get(b).lines.size - n.nodes.get(a).lines.size) || (n.terminals.has(b) - n.terminals.has(a)));
+  for (const k of pts.keys()) {
+    const list = pts.get(k), node = n.nodes.get(k);
+    let A = list[0].p, B = list[0].p, best = 0;
+    for (const x of list) for (const y of list) { const d = Math.hypot(...sub(x.p, y.p)); if (d > best) { best = d; A = x.p; B = y.p; } }
+    const big = node.lines.size > 1 || n.terminals.has(k);
+    if (node.lines.size > 1) {
+      el("path", { d: dOf([A, B]), class: "pill-o", "stroke-width": 13, "stroke-linecap": "round" }, gStops);
+      el("path", { d: dOf([A, B]), class: "pill-i", "stroke-width": 8, "stroke-linecap": "round" }, gStops);
+    } else {
+      el("circle", { cx: A[0], cy: A[1], r: big ? 5.5 : 3.4, class: "ring", style: `stroke:${colorFor(list[0].code)}`, "stroke-width": big ? 3 : 2.4 }, gStops);
+    }
+    list.forEach(x => boxes.push([x.p[0] - 5, x.p[1] - 5, x.p[0] + 5, x.p[1] + 5]));
+    // Invisible hover target so every stop has its name, even when the label is skipped
+    const hov = el("circle", { cx: (A[0] + B[0]) / 2, cy: (A[1] + B[1]) / 2, r: Math.max(8, best / 2 + 6), fill: "transparent" }, gStops);
+    el("title", {}, hov).textContent = `${node.name} (linje ${[...node.lines].sort(byCode).join(", ")})`;
+  }
+  // Labels, most important stops first; skip a label rather than overlap
+  const hit = b => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  for (const k of order) {
+    const list = pts.get(k), node = n.nodes.get(k), dir = list[0].dir;
+    const important = node.lines.size > 1 || n.terminals.has(k);
+    const w = node.name.length * (important ? 6.6 : 6.1) + 2, h = 13;
+    let placed = null;
+    for (const s of [1, -1]) {
+      const nx = -dir[1] * s, ny = dir[0] * s;
+      let far = list[0].p, fd = -Infinity;
+      for (const x of list) { const d = x.p[0] * nx + x.p[1] * ny; if (d > fd) { fd = d; far = x.p; } }
+      const ox = far[0] + nx * 10, oy = far[1] + ny * 10;
+      const anchor = nx > 0.35 ? "start" : nx < -0.35 ? "end" : "middle";
+      const x0 = anchor === "start" ? ox : anchor === "end" ? ox - w : ox - w / 2;
+      const yb = Math.abs(nx) > 0.35 ? oy + 4 : ny > 0 ? oy + 10 : oy - 2;
+      const box = [x0, yb - 10, x0 + w, yb + 3];
+      if (!hit(box)) { placed = { x: ox, y: yb, anchor, box }; break; }
+    }
+    if (!placed && important) {
+      const nx = -dir[1], ny = dir[0], p = list[0].p;
+      placed = { x: p[0] + nx * 12, y: p[1] + ny * 12 + 4, anchor: nx >= 0 ? "start" : "end", box: null };
+    }
+    if (!placed) continue;
+    if (placed.box) boxes.push(placed.box);
+    const t = el("text", { x: placed.x.toFixed(1), y: placed.y.toFixed(1), "text-anchor": placed.anchor, class: important ? "lbl imp" : "lbl" }, gLabels);
+    t.textContent = node.name;
+  }
+  // Bounds for fitting
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const L of n.lines) for (const p of L.path) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+  svg._bounds = [x0 - 90, y0 - 50, x1 + 140, y1 + 50];
+  attachPanZoom(svg);
+  return svg;
+}
+
+function drawBuses(g, now) {
+  if (!g || !net) return;
+  g.textContent = "";
+  for (const L of net.lines) {
+    for (const v of vehicles.values()) {
+      if (v.line?.publicCode !== L.code || !v.location) continue;
+      const gs = tunnelGuess(v, now);
+      const pr = project(L.route, displayPos(v, gs));
+      if (pr.dist > 400) continue;
+      const f = stopIndexAt(L.route, pr.d), i = Math.floor(f), fr = f - i, last = L.quayToSeq.length - 1;
+      const a = L.seqArc[L.quayToSeq[Math.min(i, last)]], b = L.seqArc[L.quayToSeq[Math.min(i + 1, last)]];
+      const at = pointAt(L.path, a + (b - a) * fr);
+      const dir = directionOn(L.route, v, project(L.route, posOf(v)));
+      const ang = Math.atan2(at.dir[1], at.dir[0]) * 180 / Math.PI + (dir > 0 ? 0 : 180);
+      const tun = gs && !gs.overdue;
+      const stale = !gs && now - (history.get(keyOf(v))?.movedAt ?? 0) > STALE_MS;
+      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
+      el("path", { d: "M0 -15 L6 -6 L-6 -6 Z", class: "nb-arrow", transform: `rotate(${(ang + 90).toFixed(0)})` }, grp);
+      el("circle", { r: 9, class: "nb-dot" }, grp);
+      const tx = el("text", { class: "nb-txt", y: 3.6 }, grp); tx.textContent = L.code;
+      const ttl = el("title", {}, grp); ttl.textContent = `${L.code} mot ${v.destinationName || "ukjent"}${gs ? " – " + tunnelText(gs) : ""}`;
+    }
+  }
+}
+
+function applyVb(svg) { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+function fitDiagram() {
+  const host = document.getElementById("schematic"), svg = host.querySelector("svg");
+  if (!svg || !host.clientWidth) return;
+  const [x0, y0, x1, y1] = svg._bounds, W = host.clientWidth, H = host.clientHeight;
+  let w = x1 - x0, h = y1 - y0;
+  if (w / h < W / H) w = h * W / H; else h = w * H / W;
+  vb.x = (x0 + x1) / 2 - w / 2; vb.y = (y0 + y1) / 2 - h / 2; vb.w = w; vb.h = h; vb.fitted = true;
+  applyVb(svg);
+}
+function zoomAt(svg, cx, cy, factor) {
+  const r = svg.getBoundingClientRect();
+  const nw = Math.min(30000, Math.max(120, vb.w * factor)), f = nw / vb.w;
+  const px = vb.x + (cx - r.left) / r.width * vb.w, py = vb.y + (cy - r.top) / r.height * vb.h;
+  vb.x = px - (px - vb.x) * f; vb.y = py - (py - vb.y) * f; vb.w *= f; vb.h *= f;
+  applyVb(svg);
+}
+function attachPanZoom(svg) {
+  const ptrs = new Map(); let moved = 0, pinch = null;
+  svg.addEventListener("wheel", e => { e.preventDefault(); zoomAt(svg, e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
+  svg.addEventListener("pointerdown", e => { svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = null; });
+  svg.addEventListener("pointermove", e => {
+    if (!ptrs.has(e.pointerId)) return;
+    const prev = ptrs.get(e.pointerId), cur = [e.clientX, e.clientY], r = svg.getBoundingClientRect();
+    ptrs.set(e.pointerId, cur);
+    if (ptrs.size === 2) {
+      const [p, q] = [...ptrs.values()], d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (pinch) zoomAt(svg, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2, pinch / d);
+      pinch = d; moved += 10; return;
+    }
+    const dx = cur[0] - prev[0], dy = cur[1] - prev[1]; moved += Math.abs(dx) + Math.abs(dy);
+    vb.x -= dx / r.width * vb.w; vb.y -= dy / r.height * vb.h; applyVb(svg);
+  });
+  const up = e => {
+    ptrs.delete(e.pointerId); pinch = null;
+    if (moved < 6) { const b = e.target.closest?.(".nbus"); if (b) focusVehicle(b.dataset.key); }
+  };
+  svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", e => { ptrs.delete(e.pointerId); pinch = null; });
+  svg.addEventListener("keydown", e => { const b = e.target.closest?.(".nbus"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); focusVehicle(b.dataset.key); } });
 }
 
 // ---------- Panel ----------
@@ -703,6 +1014,11 @@ document.getElementById("map").addEventListener("click", e => {
   if (b) { addLine(b.dataset.code); map.closePopup(); }
 }, true);
 document.getElementById("viewMap").onclick = () => setView("map");
+const zBtn = f => () => { const svg = document.querySelector("#schematic svg"); if (!svg) return; const r = svg.getBoundingClientRect(); zoomAt(svg, r.left + r.width / 2, r.top + r.height / 2, f); };
+document.getElementById("zin").onclick = zBtn(1 / 1.4);
+document.getElementById("zout").onclick = zBtn(1.4);
+document.getElementById("zfit").onclick = () => fitDiagram();
+window.addEventListener("resize", () => { if (view === "diagram") fitDiagram(); });
 document.getElementById("viewDiagram").onclick = () => setView("diagram");
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 // ---------- Deviation messages ----------
