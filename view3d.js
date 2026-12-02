@@ -21,6 +21,12 @@
     attributionControl: { compact: true }
   });
   map3.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  // My location: blue dot, follows you while active (tap again to stop following)
+  const geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true, timeout: 20000 }, trackUserLocation: true, showAccuracyCircle: true });
+  map3.addControl(geo, "top-right");
+  geo.on("error", e => toast(e?.code === 1
+    ? "Du har ikke gitt siden lov til å se posisjonen din. Tillat posisjon for siden i nettleseren og prøv igjen."
+    : "Fant ikke posisjonen din akkurat nå. Prøv igjen om litt."));
   let ready = false, running = false, raf = 0, lastPush = 0;
   let targets = [];
   const shown = new Map();          // key -> { lon, lat, b }

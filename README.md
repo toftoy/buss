@@ -91,6 +91,7 @@ age and fuel are in Entur's vehicle register, which is not open.
 - **3D** (`view3d.js`): MapLibre GL with OpenFreeMap's free vector tiles and 3D buildings. Buses are
   extruded blocks in their line colour with a lighter front (cab), an arrow on the ground ahead of
   them, and a label "line → destination";
-  they grow when you zoom out so they stay visible. Tap a bus for the bus window.
+  they grow when you zoom out so they stay visible. Tap a bus for the bus window. The location
+  button (top right) shows you as a blue dot and follows you while it is on.
 
 Both files load only the first time the view is opened.
