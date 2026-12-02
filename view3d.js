@@ -13,7 +13,7 @@
   document.head.appendChild(style);
   const note = host.querySelector(".v3note");
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  const BASE_LEN = 38, BASE_WID = 12, BUS_H = 13;  // metres; exaggerated so buses read at city zoom, and grown when zoomed out
+  const BASE_LEN = 38, BASE_WID = 12, BASE_H = 13;  // metres; exaggerated so buses read at city zoom, and grown when zoomed out
 
   const map3 = new maplibregl.Map({
     container: host.querySelector(".ml"), style: STYLE,
@@ -39,23 +39,19 @@
     map3.addSource("routes3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map3.addSource("buses3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map3.addSource("labels3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    map3.addSource("arrows3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const firstSymbol = map3.getStyle().layers.find(l => l.type === "symbol")?.id;
     map3.addLayer({ id: "routes3d", type: "line", source: "routes3d", layout: { "line-join": "round", "line-cap": "round" },
       paint: { "line-color": ["get", "color"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2, 16, 6], "line-opacity": 0.75 } }, firstSymbol);
     map3.addLayer({ id: "queue3d", type: "circle", source: "labels3d", filter: ["==", ["get", "queue"], true],
       paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 8, 17, 26], "circle-color": "#f59e0b", "circle-opacity": 0.35, "circle-pitch-alignment": "map" } });
-    // Arrow on the ground ahead of each bus, showing which way it is going
-    map3.addLayer({ id: "arrows3d", type: "fill", source: "arrows3d",
-      paint: { "fill-color": ["get", "color"], "fill-opacity": ["case", ["get", "tun"], 0.3, 0.9], "fill-outline-color": "#ffffff" } });
-    map3.addLayer({ id: "buses3d", type: "fill-extrusion", source: "buses3d", filter: ["!=", ["get", "tun"], true],
-      paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": BUS_H, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.95 } });
-    map3.addLayer({ id: "buses3d-tun", type: "fill-extrusion", source: "buses3d", filter: ["==", ["get", "tun"], true],
-      paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": BUS_H, "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.35 } });
+    // Each bus is a little model made of blocks (wheels, body, windows, roof, sign, lights)
+    const busPaint = op => ({ "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "h"], "fill-extrusion-base": ["get", "base"], "fill-extrusion-opacity": op, "fill-extrusion-vertical-gradient": true });
+    map3.addLayer({ id: "buses3d", type: "fill-extrusion", source: "buses3d", filter: ["!=", ["get", "tun"], true], paint: busPaint(1) });
+    map3.addLayer({ id: "buses3d-tun", type: "fill-extrusion", source: "buses3d", filter: ["==", ["get", "tun"], true], paint: busPaint(0.35) });
     map3.addLayer({ id: "labels3d", type: "symbol", source: "labels3d",
       layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-offset": [0, -1.6], "text-allow-overlap": true, "text-ignore-placement": true },
       paint: { "text-color": "#ffffff", "text-halo-color": ["get", "color"], "text-halo-width": 2.5 } });
-    for (const id of ["buses3d", "buses3d-tun", "labels3d", "arrows3d"]) {
+    for (const id of ["buses3d", "buses3d-tun", "labels3d"]) {
       map3.on("click", id, e => { const k = e.features?.[0]?.properties?.key; if (k) openBus(k); });
       map3.on("mouseenter", id, () => { map3.getCanvas().style.cursor = "pointer"; });
       map3.on("mouseleave", id, () => { map3.getCanvas().style.cursor = ""; });
@@ -69,21 +65,45 @@
     const i = colorIdx(code);
     return (i == null ? "" : getComputedStyle(document.documentElement).getPropertyValue(`--c${i}`).trim()) || "#7d8a84";
   };
-  // Footprint of a bus: a rectangle around (lon, lat), rotated to its bearing
-  function footprint(lon, lat, bearing) {
+  // A bus model as blocks around (lon, lat), rotated to its bearing. Each block is
+  // [from, to] along the bus (+ is the front), [from, to] across it, and its base and top height.
+  const GLASS = "#1f2b3a", TYRE = "#1a1a1a", ROOFBOX = "#d9dde2";
+  function busModel(t, s, ts) {
     const k = Math.min(6, Math.max(1, Math.pow(2, 15 - map3.getZoom())));
-    const BUS_LEN = BASE_LEN * k, BUS_WID = BASE_WID * k;
-    const b = bearing * Math.PI / 180, dLat = 1 / 110540, dLon = 1 / (111320 * Math.cos(lat * Math.PI / 180));
+    const len = BASE_LEN * k, wid = BASE_WID * k, H = BASE_H * k, L = len / 2, Wd = wid / 2;
+    const { lon, lat } = s, b = s.b * Math.PI / 180;
+    const dLat = 1 / 110540, dLon = 1 / (111320 * Math.cos(lat * Math.PI / 180));
     const fx = Math.sin(b), fy = Math.cos(b), px = Math.cos(b), py = -Math.sin(b);
     const pt = (a, c) => [lon + (fx * a + px * c) * dLon, lat + (fy * a + py * c) * dLat];
-    const L = BUS_LEN / 2, Wd = BUS_WID / 2, cabFrom = L - BUS_LEN * 0.22;
-    return {
-      body: [[pt(cabFrom, Wd), pt(-L, Wd), pt(-L, -Wd), pt(cabFrom, -Wd), pt(cabFrom, Wd)]],
-      // the front (cab) in a lighter shade, slightly pointed
-      cab: [[pt(L, 0), pt(L - 3 * k, Wd), pt(cabFrom, Wd), pt(cabFrom, -Wd), pt(L - 3 * k, -Wd), pt(L, 0)]],
-      // chevron on the ground ahead of the bus
-      arrow: [[pt(L + 6 * k, Wd * 1.5), pt(L + BUS_LEN * 1.1, 0), pt(L + 6 * k, -Wd * 1.5), pt(L + 14 * k, 0), pt(L + 6 * k, Wd * 1.5)]]
-    };
+    const box = ([a0, a1], [c0, c1]) => [[pt(a0, c0), pt(a1, c0), pt(a1, c1), pt(a0, c1), pt(a0, c0)]];
+    // a gentle bob while driving, hazard blink while queueing
+    const bob = s.mv && !reduceMotion ? Math.sin(ts / 140 + s.phase) * 0.025 * H : 0;
+    const blinkOn = t.queue && Math.floor(ts / 450) % 2 === 0;
+    const light = t.queue ? (blinkOn ? "#ffb020" : "#5a4a20") : "#fff4c2";
+    const sign = t.queue ? (blinkOn ? "#ff4d3d" : "#7a2a22") : "#ffb347";
+    const parts = [
+      // wheels
+      [[L * 0.42, L * 0.7], [Wd * 0.72, Wd * 1.04], 0, 0.27 * H, TYRE],
+      [[L * 0.42, L * 0.7], [-Wd * 1.04, -Wd * 0.72], 0, 0.27 * H, TYRE],
+      [[-L * 0.78, -L * 0.5], [Wd * 0.72, Wd * 1.04], 0, 0.27 * H, TYRE],
+      [[-L * 0.78, -L * 0.5], [-Wd * 1.04, -Wd * 0.72], 0, 0.27 * H, TYRE],
+      // lower body in the line colour
+      [[-L, L], [-Wd, Wd], 0.12 * H + bob, 0.55 * H + bob, t.color],
+      // window band all round, with the windscreen flush at the front
+      [[-L * 0.97, L], [-Wd * 0.95, Wd * 0.95], 0.55 * H + bob, 0.84 * H + bob, GLASS],
+      // roof
+      [[-L, L * 0.96], [-Wd, Wd], 0.84 * H + bob, H + bob, lighten(t.color, 0.12)],
+      // windscreen: lighter glass than the side windows, so the front is easy to spot
+      [[L * 0.93, L * 1.01], [-Wd * 0.9, Wd * 0.9], 0.5 * H + bob, 0.85 * H + bob, "#7fb2d9"],
+      // destination sign above the windscreen, sticking out at the front
+      [[L * 0.86, L * 1.07], [-Wd * 0.85, Wd * 0.85], 0.84 * H + bob, 1.04 * H + bob, sign],
+      // headlights
+      [[L * 0.99, L * 1.04], [Wd * 0.5, Wd * 0.85], 0.2 * H + bob, 0.33 * H + bob, light],
+      [[L * 0.99, L * 1.04], [-Wd * 0.85, -Wd * 0.5], 0.2 * H + bob, 0.33 * H + bob, light],
+      // air-conditioning box on the roof
+      [[-L * 0.35, L * 0.15], [-Wd * 0.5, Wd * 0.5], H + bob, 1.13 * H + bob, ROOFBOX]
+    ];
+    return parts.map(([a, c, base, h, color]) => ({ geom: box(a, c), base, h, color }));
   }
   const lighten = (hex, f) => {
     const n = parseInt(String(hex).replace("#", "").slice(0, 6), 16);
@@ -115,21 +135,18 @@
     for (const k of [...shown.keys()]) if (!targets.some(t => t.key === k)) shown.delete(k);
     kick();
   }
-  function push() {
-    const buses = [], labels = [], arrows = [];
+  function push(ts = performance.now()) {
+    const buses = [], labels = [];
     for (const t of targets) {
       const s = shown.get(t.key);
       if (!s) continue;
       const props = { key: t.key, color: t.color, tun: t.tun, queue: t.queue, label: t.dest ? `${t.code} → ${shortDest(t.dest)}` : t.code };
-      const fp = footprint(s.lon, s.lat, s.b);
-      buses.push({ type: "Feature", properties: props, geometry: { type: "Polygon", coordinates: fp.body } });
-      buses.push({ type: "Feature", properties: { ...props, color: lighten(t.color, 0.6) }, geometry: { type: "Polygon", coordinates: fp.cab } });
-      if (!t.wait) arrows.push({ type: "Feature", properties: props, geometry: { type: "Polygon", coordinates: fp.arrow } });
+      for (const part of busModel(t, s, ts))
+        buses.push({ type: "Feature", properties: { ...props, color: part.color, base: part.base, h: part.h }, geometry: { type: "Polygon", coordinates: part.geom } });
       labels.push({ type: "Feature", properties: props, geometry: { type: "Point", coordinates: [s.lon, s.lat] } });
     }
     map3.getSource("buses3d")?.setData({ type: "FeatureCollection", features: buses });
     map3.getSource("labels3d")?.setData({ type: "FeatureCollection", features: labels });
-    map3.getSource("arrows3d")?.setData({ type: "FeatureCollection", features: arrows });
   }
   function frame(ts) {
     raf = 0;
@@ -137,14 +154,17 @@
     let moving = false;
     for (const t of targets) {
       let s = shown.get(t.key);
-      if (!s) { s = { lon: t.lon, lat: t.lat, b: t.b }; shown.set(t.key, s); moving = true; continue; }
+      if (!s) { s = { lon: t.lon, lat: t.lat, b: t.b, mv: false, phase: Math.random() * 6 }; shown.set(t.key, s); moving = true; continue; }
       const f = reduceMotion ? 1 : 0.06;
       s.lon += (t.lon - s.lon) * f; s.lat += (t.lat - s.lat) * f;
       s.b += (((t.b - s.b + 540) % 360) - 180) * (reduceMotion ? 1 : 0.15);
-      if (Math.abs(t.lon - s.lon) + Math.abs(t.lat - s.lat) > 1e-7) moving = true;
+      s.mv = Math.abs(t.lon - s.lon) + Math.abs(t.lat - s.lat) > 1e-7;
+      if (s.mv) moving = true;
     }
-    if (ts - lastPush > 45 || !moving) { push(); lastPush = ts; }
-    if (moving) raf = requestAnimationFrame(frame);
+    // Keep animating while buses move (bob) or queue (blinking lights); otherwise rest
+    const blinking = !reduceMotion && targets.some(t => t.queue);
+    if (ts - lastPush > (moving ? 45 : 150) || !(moving || blinking)) { push(ts); lastPush = ts; }
+    if (moving || blinking) raf = requestAnimationFrame(frame);
   }
   const kick = () => { if (running && ready && !raf) raf = requestAnimationFrame(frame); };
 

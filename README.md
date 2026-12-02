@@ -89,8 +89,10 @@ age and fuel are in Entur's vehicle register, which is not open.
   week per world). Termini and interchanges get name signs, routes are drawn in their line colours on
   the roads, buses carry a plate in their line colour, and a compass shows north.
 - **3D** (`view3d.js`): MapLibre GL with OpenFreeMap's free vector tiles and 3D buildings. Buses are
-  extruded blocks in their line colour with a lighter front (cab), an arrow on the ground ahead of
-  them, and a label "line → destination";
+  little block models in their line colour: wheels, a window band, a light-blue windscreen, an
+  orange destination sign and headlights at the front, and an air-conditioning box on the roof.
+  They bob gently while driving; in a queue the sign and lights blink red/amber. Label
+  "line → destination";
   they grow when you zoom out so they stay visible. Tap a bus for the bus window. The location
   button (top right) shows you as a blue dot and follows you while it is on.
 
