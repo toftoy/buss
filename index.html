@@ -20,6 +20,7 @@
   --early: #2b5fa6;
   --tunnel: #6b5a3a;
   --warn: #b45309;
+  --me: #2563eb;
   /* line colours, handed out in order as lines are added */
   --c0: #c2410c; --c1: #7c3aed; --c2: #0e7490; --c3: #be185d;
   --c4: #1d4ed8; --c5: #4d7c0f; --c6: #a16207; --c7: #b91c1c;
@@ -31,7 +32,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #101513; --panel: #171e1b; --fg: #e6ece9; --muted: #95a39c; --line: #2a3430;
-    --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a; --warn: #f59e0b;
+    --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a; --warn: #f59e0b; --me: #60a5fa;
     --c0: #fb923c; --c1: #a78bfa; --c2: #22b8cf; --c3: #f472b6; --c4: #60a5fa; --c5: #a3c94a; --c6: #e0b24a; --c7: #f87171;
     --other: #6b7872;
     color-scheme: dark;
@@ -111,6 +112,12 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .bus.minor .arrow::before { border-width: 0 4px 5px; top: -2px; }
 .bus.stale { opacity: .45; }
 .bus.tun .b { background: var(--panel); color: var(--c); border: 2px dashed var(--c); box-shadow: none; }
+.bus.queue .b { box-shadow: 0 0 0 3px var(--warn), 0 1px 4px rgba(0,0,0,.35); }
+.meta.queue { color: var(--warn); font-weight: 600; }
+.locate { width: 34px; height: 34px; display: grid; place-items: center; background: var(--panel); color: var(--fg); border: 0; cursor: pointer; padding: 0; }
+.locate.on { color: var(--me); }
+.locate svg { width: 18px; height: 18px; }
+.map-toast { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; max-width: min(90%, 360px); box-shadow: 0 2px 10px rgba(0,0,0,.15); }
 .tunnel-label { background: var(--panel); color: var(--tunnel); border: 1px solid var(--tunnel); font: 600 11px var(--body); box-shadow: none; padding: 1px 6px; }
 .tunnel-label::before { display: none; }
 .leaflet-popup-content { font: 13px/1.45 var(--body); }
@@ -134,6 +141,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .nbus.tun .nb-dot { fill: var(--bg); stroke: var(--c); stroke-dasharray: 3 3; }
 .nbus.tun .nb-txt { fill: var(--c); }
 .nbus.stale { opacity: .45; }
+.nbus.queue .nb-dot { stroke: var(--warn); stroke-width: 3.5; }
 .nbus:focus-visible .nb-dot { stroke: var(--fg); }
 .diag-note { color: var(--muted); font-size: 13px; max-width: 60ch; position: absolute; top: 12px; left: 16px; margin: 0; background: var(--bg); padding: 4px 8px; border-radius: 6px; }
 .diag-ctl { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); top: 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -295,7 +303,7 @@ let active = new Set((store.get("bb.active", lineCodes()) || []).filter(isMine))
 let showAll = !!store.get("bb.all", false);
 let view = store.get("bb.view", "map") === "diagram" ? "diagram" : "map";
 const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
-const history = new Map();    // key -> { pos, movedAt, prevPos }
+const history = new Map();    // key -> { pos, movedAt, prevPos, lastUpd, track: [{ p, t }] }
 const routes = new Map();     // line code -> route | { error }
 const keyOf = v => v.vehicleId + "|" + (v.line?.publicCode ?? "");
 const posOf = v => [v.location.latitude, v.location.longitude];
@@ -308,6 +316,8 @@ function tunnelGuess(v, now) {
   if (!h || !v.location) return null;
   const quiet = (now - h.movedAt) / 1000;
   if (quiet < TUNNEL_QUIET_S) return null;
+  // GPS still alive (positions jitter a few metres while standing): it is queueing, not in the tunnel
+  if (h.track?.some(x => x.t > h.movedAt && dist(x.p, h.pos) > 0.5)) return null;
   const pos = posOf(v);
   let heading = typeof v.bearing === "number" && !isNaN(v.bearing) ? v.bearing : null;
   if (heading == null && h.prevPos && dist(h.prevPos, pos) > 30) heading = bearingOf(h.prevPos, pos);
@@ -326,6 +336,49 @@ function tunnelGuess(v, now) {
   return null;
 }
 function displayPos(v, g) { return g && !g.overdue ? g.est : posOf(v); }
+
+// ---------- Speed and queue ----------
+// Speed comes from the bus's own position reports over the last 2 minutes. Standing still away
+// from a stop for at least a minute counts as a queue; standing at a stop does not.
+const TRACK_MS = 5 * 60 * 1000;
+const SPEED_WINDOW_MS = 2 * 60 * 1000;
+const QUEUE_KMH = 8, QUEUE_MIN_S = 60, AT_STOP_M = 50;
+function nearestStop(code, p) {
+  const own = routes.get(code)?.quays;
+  const pools = own ? [own] : [...routes.values()].map(r => r.quays).filter(Boolean);
+  if (!pools.length) return null;
+  let best = null;
+  for (const qs of pools) for (const q of qs) { const d = dist(p, q.pos); if (!best || d < best.dist) best = { name: q.name, dist: d }; }
+  return best;
+}
+function motionOf(v, now, g) {
+  if (g && !g.overdue) return null;
+  const h = history.get(keyOf(v));
+  if (!h || h.track.length < 2) return null;
+  const last = h.track.at(-1);
+  if (now - last.t > 60000) return null;               // no fresh reports: we can't tell
+  let i = h.track.length - 1;
+  while (i > 0 && last.t - h.track[i - 1].t <= SPEED_WINDOW_MS) i--;
+  const span = (last.t - h.track[i].t) / 1000;
+  if (span < 30) return null;                           // too little history yet
+  let d = 0;
+  for (let k = i + 1; k < h.track.length; k++) d += dist(h.track[k - 1].p, h.track[k].p);
+  const kmh = d / span * 3.6;
+  const stop = nearestStop(v.line?.publicCode, last.p);
+  const atStop = stop && stop.dist < AT_STOP_M;
+  if (atStop && kmh < QUEUE_KMH) return { state: "stop", kmh, span, stop: stop.name };
+  if (kmh < QUEUE_KMH && span >= QUEUE_MIN_S) return stop ? { state: "queue", kmh, span } : { state: "slow", kmh, span };
+  return { state: "moving", kmh, span };
+}
+function motionText(m) {
+  if (!m) return "";
+  const k = Math.round(m.kmh);
+  if (m.state === "stop") return `Ved holdeplass ${m.stop}`;
+  if (m.state === "queue") return `Trolig kø · ${k < 1 ? "står stille" : k + " km/t"} siste ${fmtAge(m.span * 1000)}`;
+  if (m.state === "slow") return `Sakte · ${k} km/t`;
+  return `${k} km/t`;
+}
+const isStale = (v, now) => now - (history.get(keyOf(v))?.lastUpd ?? Date.parse(v.lastUpdated)) > STALE_MS;
 
 // ---------- Routes (for the line diagram and route lines on the map) ----------
 function buildRoute(code, line) {
@@ -419,7 +472,50 @@ for (const t of TUNNELS) {
 const markers = new Map();
 let fitted = false;
 
-function iconFor(v, fav, stale, g) {
+// ---------- My location ----------
+let meWatch = null, meMarker = null, meCircle = null, meFollowOnce = false;
+function toast(text) {
+  let t = document.querySelector(".map-toast");
+  if (!t) { t = document.createElement("div"); t.className = "map-toast"; t.setAttribute("role", "status"); document.querySelector("main").appendChild(t); }
+  t.textContent = text; t.hidden = false;
+  clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 5000);
+}
+const LocateControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const wrap = L.DomUtil.create("div", "leaflet-bar");
+    const b = L.DomUtil.create("button", "locate", wrap);
+    b.type = "button"; b.id = "locate"; b.title = "Vis min posisjon"; b.setAttribute("aria-label", "Vis min posisjon");
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>';
+    L.DomEvent.disableClickPropagation(wrap);
+    L.DomEvent.on(b, "click", locateMe);
+    return wrap;
+  }
+});
+new LocateControl().addTo(map);
+function locateMe() {
+  if (!("geolocation" in navigator)) { toast("Nettleseren din kan ikke dele posisjon."); return; }
+  if (meMarker) { map.setView(meMarker.getLatLng(), Math.max(map.getZoom(), 16)); }
+  else meFollowOnce = true;
+  if (meWatch != null) return;
+  toast("Finner posisjonen din …");
+  meWatch = navigator.geolocation.watchPosition(pos => {
+    const ll = [pos.coords.latitude, pos.coords.longitude], acc = pos.coords.accuracy || 0;
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--me").trim() || "#2563eb";
+    if (!meMarker) {
+      meCircle = L.circle(ll, { radius: acc, color, weight: 1, opacity: .5, fillOpacity: .12, interactive: false }).addTo(map);
+      meMarker = L.circleMarker(ll, { radius: 8, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).addTo(map).bindTooltip("Du er her");
+    } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(acc); }
+    document.getElementById("locate")?.classList.add("on");
+    if (meFollowOnce) { meFollowOnce = false; map.setView(ll, Math.max(map.getZoom(), 16)); document.querySelector(".map-toast")?.setAttribute("hidden", ""); }
+  }, err => {
+    navigator.geolocation.clearWatch(meWatch); meWatch = null;
+    toast(err.code === 1 ? "Du har ikke gitt siden lov til å se posisjonen din. Tillat posisjon for siden i nettleseren og prøv igjen."
+      : "Fant ikke posisjonen din akkurat nå. Prøv igjen om litt.");
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+}
+
+function iconFor(v, fav, stale, g, mo) {
   const code = v.line?.publicCode ?? "?";
   const tun = g && !g.overdue;
   const bearing = tun ? g.heading : v.bearing;
@@ -428,7 +524,7 @@ function iconFor(v, fav, stale, g) {
   return L.divIcon({
     className: "",
     iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2],
-    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
+    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
       ${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
   });
 }
@@ -443,6 +539,7 @@ function popupFor(v, g, now) {
   const lastFix = h ? now - h.movedAt : now - Date.parse(v.lastUpdated);
   return `<b>${esc(v.line?.publicCode)}</b> mot ${esc(v.destinationName || "ukjent")}<br>
     ${g ? `<span style="color:var(--tunnel);font-weight:600">${esc(tunnelText(g))}</span><br>` : ""}
+    ${(() => { const mo = motionOf(v, now, g); return mo ? `<span${mo.state === "queue" ? ' style="color:var(--warn);font-weight:600"' : ""}>${esc(motionText(mo))}</span><br>` : ""; })()}
     ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
     ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<br><button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
 }
@@ -454,13 +551,13 @@ function renderMap(now) {
     const fav = isMine(code);
     if (!(fav ? active.has(code) : showAll)) continue;
     const g = tunnelGuess(v, now);
-    const stale = now - (history.get(keyOf(v))?.movedAt ?? Date.parse(v.lastUpdated)) > STALE_MS;
+    const stale = isStale(v, now);
     const key = keyOf(v); seen.add(key);
     const pos = displayPos(v, g);
     let m = markers.get(key);
     if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
     else m.setLatLng(pos);
-    m.setIcon(iconFor(v, fav, stale, g));
+    m.setIcon(iconFor(v, fav, stale, g, motionOf(v, now, g)));
     if (m.getPopup()) m.setPopupContent(popupFor(v, g, now)); else m.bindPopup(popupFor(v, g, now));
   }
   for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
@@ -790,12 +887,13 @@ function drawBuses(g, now) {
       const dir = directionOn(L.route, v, project(L.route, posOf(v)));
       const ang = Math.atan2(at.dir[1], at.dir[0]) * 180 / Math.PI + (dir > 0 ? 0 : 180);
       const tun = gs && !gs.overdue;
-      const stale = !gs && now - (history.get(keyOf(v))?.movedAt ?? 0) > STALE_MS;
-      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
+      const stale = !gs && isStale(v, now);
+      const mo = motionOf(v, now, gs);
+      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""} ${mo?.state === "queue" ? "queue" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
       el("path", { d: "M0 -15 L6 -6 L-6 -6 Z", class: "nb-arrow", transform: `rotate(${(ang + 90).toFixed(0)})` }, grp);
       el("circle", { r: 9, class: "nb-dot" }, grp);
       const tx = el("text", { class: "nb-txt", y: 3.6 }, grp); tx.textContent = L.code;
-      const ttl = el("title", {}, grp); ttl.textContent = `${L.code} mot ${v.destinationName || "ukjent"}${gs ? " – " + tunnelText(gs) : ""}`;
+      const ttl = el("title", {}, grp); ttl.textContent = `${L.code} mot ${v.destinationName || "ukjent"}${gs ? " – " + tunnelText(gs) : mo ? " – " + motionText(mo) : ""}`;
     }
   }
 }
@@ -915,13 +1013,13 @@ function renderList(now) {
     list.appendChild(li);
   }
   for (const v of favs) {
-    const d = delayInfo(v.delay), g = tunnelGuess(v, now);
+    const d = delayInfo(v.delay), g = tunnelGuess(v, now), mo = motionOf(v, now, g);
     const h = history.get(keyOf(v));
     const tun = g && !g.overdue;
     const li = document.createElement("li"); li.tabIndex = 0;
     li.innerHTML = `<div class="badge ${tun ? "tun" : ""}" style="--c:${colorFor(v.line.publicCode)}">${esc(v.line.publicCode)}</div>
       <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
-      <div class="meta ${g ? "tun" : ""}">${g ? esc(tunnelText(g)) : "Posisjon " + esc(fmtAge(now - (h?.movedAt ?? now))) + " gammel"}</div></div>
+      <div class="meta ${g ? "tun" : mo?.state === "queue" ? "queue" : ""}">${g ? esc(tunnelText(g)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
       <div class="delay ${d.cls}">${esc(d.text)}</div>`;
     li.onclick = () => focusVehicle(keyOf(v));
     li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); } };
@@ -983,8 +1081,12 @@ async function poll() {
       const key = keyOf(v); fresh.add(key);
       const pos = posOf(v), h = history.get(key);
       const fixTime = Math.min(now, Date.parse(v.lastUpdated) || now);
-      if (!h) history.set(key, { pos, movedAt: fixTime, prevPos: null });
-      else if (dist(h.pos, pos) > 15) history.set(key, { pos, movedAt: fixTime, prevPos: h.pos });
+      let e = h;
+      if (!e) { e = { pos, movedAt: fixTime, prevPos: null, track: [] }; history.set(key, e); }
+      else if (dist(e.pos, pos) > 15) { e.prevPos = e.pos; e.pos = pos; e.movedAt = fixTime; }
+      e.lastUpd = fixTime;
+      if (!e.track.length || fixTime > e.track.at(-1).t) e.track.push({ p: pos, t: fixTime });
+      while (e.track.length && e.track[0].t < now - TRACK_MS) e.track.shift();
       vehicles.set(key, v);
     }
     // Keep buses that dropped out of the feed only while they are probably inside a tunnel.

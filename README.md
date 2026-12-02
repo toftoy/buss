@@ -31,3 +31,19 @@ estimates its position from time at ~45 km/h. Portal coordinates are approximate
 The panel shows current deviation messages (avvik) for the chosen lines, the same messages as in
 the Skyss app. They come from Entur's Journey Planner (`line { situations { … } }`) and refresh
 every 2 minutes. Lines with active messages get a "!" on their button.
+
+## My location
+
+The crosshair button under the zoom buttons shows your position (blue dot) and centres the map on
+it. The browser asks for permission the first time; the position stays only in your browser.
+
+## Speed and queues
+
+Speed comes from each bus's own position reports over the last 2 minutes. A bus that has moved
+slower than 8 km/h for at least a minute, more than 50 m from any stop on its line, is shown as
+"Trolig kø" (amber ring). Standing at a stop shows "Ved holdeplass …" instead and is not counted as
+a queue. Buses on lines you haven't chosen have no stop data, so they show "Sakte" rather than kø.
+
+A bus standing still near a tunnel portal is treated as queueing, not as inside the tunnel, as long
+as its GPS position keeps jittering slightly (a live GPS); identical or missing reports still count
+as "probably in the tunnel".
