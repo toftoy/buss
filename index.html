@@ -130,6 +130,34 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .locate { width: 34px; height: 34px; display: grid; place-items: center; background: var(--panel); color: var(--fg); border: 0; cursor: pointer; padding: 0; }
 .locate.on { color: var(--me); }
 .locate svg { width: 18px; height: 18px; }
+.buswin { position: absolute; top: 12px; right: max(12px, env(safe-area-inset-right, 0px)); width: 340px; max-height: calc(100% - 24px); overflow-y: auto; z-index: 1001;
+  background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18); padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.buswin header { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; }
+.buswin h2 { font: 700 18px/1.15 var(--display); margin: 0; text-wrap: balance; }
+.buswin .x { border: 0; background: none; color: var(--muted); font: 400 24px/1 var(--body); cursor: pointer; padding: 2px 6px; }
+.buswin .state { font-size: 13px; font-weight: 600; }
+.buswin .state.queue { color: var(--warn); } .buswin .state.tun { color: var(--tunnel); } .buswin .state.wait { color: var(--muted); font-style: italic; }
+.buswin h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; margin: 0 0 6px; }
+.buswin dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+.buswin dt { color: var(--muted); }
+.buswin dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.buswin .note { font-size: 11px; color: var(--muted); margin-top: 6px; }
+.buswin .spark { width: 100%; height: 64px; display: block; }
+.buswin .spark .axis { stroke: var(--line); stroke-width: 1; }
+.buswin .spark .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.buswin .spark .ln { fill: none; stroke: var(--late); stroke-width: 2; stroke-linejoin: round; }
+.buswin .spark .area { fill: color-mix(in srgb, var(--late) 14%, transparent); }
+.buswin .spark text { font: 10px var(--body); fill: var(--muted); }
+.buswin .trips { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.buswin .trips li { display: grid; grid-template-columns: 40px 30px 1fr auto; gap: 8px; align-items: center; padding: 5px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.buswin .trips li.cur { font-weight: 700; }
+.buswin .trips li.done { color: var(--muted); }
+.buswin .trips .mini { font: 700 12px/1 var(--display); color: #fff; background: var(--c); border-radius: 4px; padding: 3px 0; text-align: center; }
+.buswin .trips .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.buswin .tally { font-size: 13px; margin-bottom: 6px; }
+.buswin .go { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); padding: 8px 12px; cursor: pointer; }
+@media (max-width: 720px) { .buswin { position: fixed; top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 82vh; border-radius: 14px 14px 0 0;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); } }
 .map-toast { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; max-width: min(90%, 360px); box-shadow: 0 2px 10px rgba(0,0,0,.15); }
 .tunnel-label { background: var(--panel); color: var(--tunnel); border: 1px solid var(--tunnel); font: 600 11px var(--body); box-shadow: none; padding: 1px 6px; }
 .tunnel-label::before { display: none; }
@@ -203,6 +231,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
   <div class="foot">Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
 </aside>
 <main>
+  <aside class="buswin" id="buswin" role="dialog" aria-labelledby="bwTitle" hidden></aside>
   <div id="map" role="region" aria-label="Kart over Bergen med busser"></div>
   <div id="schematic" role="region" aria-label="Linjekart" hidden>
     <div class="diag-ctl"><button type="button" id="zin" aria-label="Zoom inn">+</button><button type="button" id="zout" aria-label="Zoom ut">−</button><button type="button" class="fit" id="zfit" aria-label="Vis hele kartet">Alt</button></div>
@@ -237,7 +266,8 @@ const VEHICLES_QUERY_BASIC = `{ vehicles(codespaceId: "SKY") {
 // Trip status, the trip itself and the bus's own congestion flag (fields from Entur's vehicle API schema)
 const VEHICLES_QUERY_FULL = `{ vehicles(codespaceId: "SKY") {
   vehicleId destinationName originName bearing delay lastUpdated
-  vehicleStatus inCongestion
+  vehicleStatus inCongestion occupancyStatus
+  operator { operatorRef name }
   serviceJourney { id }
   monitoredCall { order vehicleAtStop }
   line { lineRef publicCode lineName }
@@ -372,6 +402,7 @@ function displayPos(v, g) { return g && !g.overdue ? g.est : posOf(v); }
 // Speed comes from the bus's own position reports over the last 2 minutes. Standing still away
 // from a stop for at least a minute counts as a queue; standing at a stop does not.
 const TRACK_MS = 5 * 60 * 1000;
+const DELAY_HISTORY_MS = 60 * 60 * 1000;
 const SPEED_WINDOW_MS = 2 * 60 * 1000;
 const QUEUE_KMH = 8, QUEUE_MIN_S = 60, AT_STOP_M = 50;
 function nearestStop(code, p) {
@@ -575,7 +606,8 @@ function popupFor(v, g, now) {
     ${(() => { const t = tripInfo(v, now); return t.waiting ? `<i>${esc(waitText(t))}</i><br>` : t.next ? `Neste tur: ${esc(clock(t.next.expDep))} fra ${esc(t.next.origin)}<br>` : ""; })()}
     ${(() => { const mo = motionOf(v, now, g); return mo ? `<span${mo.state === "queue" ? ' style="color:var(--warn);font-weight:600"' : ""}>${esc(motionText(mo))}</span><br>` : ""; })()}
     ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
-    ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<br><button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
+    <br><button class="popadd popinfo" data-key="${esc(keyOf(v))}">Mer om bussen</button>
+    ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
 }
 function renderMap(now) {
   const seen = new Set();
@@ -967,10 +999,10 @@ function attachPanZoom(svg) {
   });
   const up = e => {
     ptrs.delete(e.pointerId); pinch = null;
-    if (moved < 6) { const b = e.target.closest?.(".nbus"); if (b) focusVehicle(b.dataset.key); }
+    if (moved < 6) { const b = e.target.closest?.(".nbus"); if (b) openBus(b.dataset.key); }
   };
   svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", e => { ptrs.delete(e.pointerId); pinch = null; });
-  svg.addEventListener("keydown", e => { const b = e.target.closest?.(".nbus"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); focusVehicle(b.dataset.key); } });
+  svg.addEventListener("keydown", e => { const b = e.target.closest?.(".nbus"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openBus(b.dataset.key); } });
 }
 
 // ---------- Panel ----------
@@ -1055,8 +1087,8 @@ function renderList(now) {
       <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
       <div class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" ? "queue" : ""}">${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
       <div class="delay ${d.cls}">${esc(d.text)}</div>`;
-    li.onclick = () => focusVehicle(keyOf(v));
-    li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); } };
+    li.onclick = () => { focusVehicle(keyOf(v)); openBus(keyOf(v)); };
+    li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); openBus(keyOf(v)); } };
     list.appendChild(li);
   }
   return favs;
@@ -1084,6 +1116,7 @@ function render() {
   liveCache.t = 0;
   renderChips();
   renderDepartures(now);
+  if (busKey) renderBus(now);
   const favs = renderList(now);
   renderMap(now);
   if (view === "diagram") renderDiagram(now);
@@ -1126,6 +1159,9 @@ async function poll() {
       e.lastUpd = fixTime;
       if (!e.track.length || fixTime > e.track.at(-1).t) e.track.push({ p: pos, t: fixTime });
       while (e.track.length && e.track[0].t < now - TRACK_MS) e.track.shift();
+      e.delays ||= [];
+      if (typeof v.delay === "number" && (!e.delays.length || fixTime > e.delays.at(-1).t)) e.delays.push({ t: fixTime, d: v.delay });
+      while (e.delays.length && e.delays[0].t < now - DELAY_HISTORY_MS) e.delays.shift();
       vehicles.set(key, v);
     }
     // Keep buses that dropped out of the feed only while they are probably inside a tunnel.
@@ -1152,6 +1188,8 @@ document.getElementById("addForm").onsubmit = e => { e.preventDefault(); const i
 document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); document.getElementById("addHint").textContent = ""; saveLines(); render(); };
 // Grey buses on the map get an "add this line" button in their popup
 document.getElementById("map").addEventListener("click", e => {
+  const info = e.target.closest?.(".popinfo");
+  if (info) { openBus(info.dataset.key); return; }
   const b = e.target.closest?.(".popadd");
   if (b) { addLine(b.dataset.code); map.closePopup(); }
 }, true);
@@ -1365,9 +1403,131 @@ function renderDepartures(now) {
     li.innerHTML = `<div class="badge" style="--c:${colorFor(j.code)}">${esc(j.code)}</div>
       <div style="min-width:0"><div class="from">fra ${esc(j.origin)}</div><div class="bus-info ${ok ? "ok" : ""}">mot ${esc(j.dest)} · ${esc(info)}</div></div>
       <div class="when">${esc(clock(j.aimedDep ?? j.expDep))}${late ? `<small>ca. ${esc(clock(j.expDep))}</small>` : ""}</div>`;
-    if (bus && !tripInfo(bus, now).hidden) { li.classList.add("click"); li.tabIndex = 0; li.onclick = () => focusVehicle(keyOf(bus)); li.onkeydown = e => { if (e.key === "Enter") focusVehicle(keyOf(bus)); }; }
+    if (bus && !tripInfo(bus, now).hidden) { li.classList.add("click"); li.tabIndex = 0; li.onclick = () => { focusVehicle(keyOf(bus)); openBus(keyOf(bus)); }; li.onkeydown = e => { if (e.key === "Enter") { focusVehicle(keyOf(bus)); openBus(keyOf(bus)); } }; }
     host.appendChild(li);
   }
+}
+
+// ---------- Bus window ----------
+let busKey = null;
+const extraEt = new Map();   // line code -> { t, journeys } for lines not in "Mine linjer"
+const OCCUPANCY = {
+  empty: "Nesten tom", manyseatsavailable: "Mange ledige seter", seatsavailable: "Ledige seter",
+  fewseatsavailable: "Få ledige seter", standingavailable: "Bare ståplasser", standingroomonly: "Bare ståplasser",
+  crushedstandingroomonly: "Nesten full", full: "Full", notacceptingpassengers: "Tar ikke på passasjerer"
+};
+const occText = o => OCCUPANCY[String(o || "").toLowerCase().replace(/_/g, "")] || null;
+function openBus(key) {
+  if (!vehicles.has(key)) return;
+  busKey = key;
+  map.closePopup();
+  const v = vehicles.get(key), code = v.line?.publicCode;
+  if (code && !etByLine.has(code)) loadExtraEt(code);
+  const win = document.getElementById("buswin");
+  win.hidden = false;
+  renderBus(Date.now());
+  win.querySelector(".x")?.focus();
+}
+function closeBus() { busKey = null; document.getElementById("buswin").hidden = true; }
+document.addEventListener("keydown", e => { if (e.key === "Escape" && busKey) closeBus(); });
+async function loadExtraEt(code) {
+  const cached = extraEt.get(code);
+  if (cached && Date.now() - cached.t < TIMETABLES_MS) return;
+  extraEt.set(code, { t: Date.now(), journeys: cached?.journeys || [], loading: true });
+  const ref = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
+  try {
+    const res = await fetch(VEHICLES_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+      body: JSON.stringify({ query: `{ t0: timetables(codespaceId: "SKY", lineRef: ${JSON.stringify(ref)}) { ${TIMETABLE_FIELDS} } }` }) });
+    const json = await res.json();
+    extraEt.set(code, { t: Date.now(), journeys: (json.data?.t0 || []).map(j => toJourney(code, j)).filter(Boolean) });
+  } catch { extraEt.set(code, { t: Date.now(), journeys: [], error: true }); }
+  if (busKey) renderBus(Date.now());
+}
+function tripsOf(vehicleId) {
+  if (!vehicleId) return [];
+  const all = [...etByLine.values(), ...[...extraEt.values()].map(x => x.journeys)].flat();
+  const seen = new Set(), today = new Date().toDateString();
+  return all.filter(j => j.vehicleId === vehicleId && j.aimedDep != null && new Date(j.aimedDep).toDateString() === today && !seen.has(j.sj) && seen.add(j.sj))
+    .sort((a, b) => a.aimedDep - b.aimedDep);
+}
+function sparkline(samples, now) {
+  if (samples.length < 2) return `<div class="note">Samler data … Kurven bygges opp mens siden er åpen.</div>`;
+  const W = 300, H = 64, padL = 30, padB = 14, t0 = samples[0].t, t1 = Math.max(now, samples.at(-1).t);
+  const ds = samples.map(x => x.d / 60);
+  let lo = Math.min(0, ...ds), hi = Math.max(1, ...ds);
+  const X = t => padL + (t - t0) / Math.max(1, t1 - t0) * (W - padL - 4), Y = d => 4 + (hi - d) / (hi - lo) * (H - padB - 8);
+  const pts = samples.map(x => `${X(x.t).toFixed(1)},${Y(x.d / 60).toFixed(1)}`).join(" ");
+  const last = samples.at(-1);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="Forsinkelse over tid, nå ${Math.round(last.d / 60)} minutter">
+    <line class="axis" x1="${padL}" x2="${W - 4}" y1="${H - padB}" y2="${H - padB}"/>
+    <line class="zero" x1="${padL}" x2="${W - 4}" y1="${Y(0)}" y2="${Y(0)}"/>
+    <polygon class="area" points="${X(t0)},${Y(Math.max(lo, 0))} ${pts} ${X(last.t)},${Y(Math.max(lo, 0))}"/>
+    <polyline class="ln" points="${pts}"/>
+    <circle cx="${X(last.t)}" cy="${Y(last.d / 60)}" r="3" fill="var(--late)"/>
+    <text x="${padL - 4}" y="${Y(hi) + 4}" text-anchor="end">${Math.round(hi)} min</text>
+    <text x="${padL - 4}" y="${Y(0) + 3}" text-anchor="end">0</text>
+    <text x="${padL}" y="${H - 2}">${clock(t0)}</text>
+    <text x="${W - 4}" y="${H - 2}" text-anchor="end">nå</text>
+  </svg>`;
+}
+function renderBus(now) {
+  const win = document.getElementById("buswin");
+  const v = vehicles.get(busKey);
+  if (!v) {
+    win.innerHTML = `<header><div></div><h2 id="bwTitle">Bussen er ikke lenger i trafikk</h2><button class="x" aria-label="Lukk">×</button></header>`;
+    win.querySelector(".x").onclick = closeBus; return;
+  }
+  const code = v.line?.publicCode ?? "?", h = history.get(busKey);
+  const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), d = delayInfo(v.delay);
+  const state = g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
+    : mo ? { cls: mo.state === "queue" ? "queue" : "", text: motionText(mo) } : { cls: "", text: "Underveis" };
+  const lastRep = h?.lastUpd ?? Date.parse(v.lastUpdated);
+  const occ = occText(v.occupancyStatus);
+  const trips = tripsOf(v.vehicleId);
+  const done = trips.filter(j => j.finished), cur = trips.filter(j => j.started && !j.finished), plan = trips.filter(j => !j.started && !j.cancelled);
+  const lines = [...new Set(trips.map(j => j.code))].sort(byCode);
+  const curTrip = cur[0] || (v.serviceJourney?.id ? trips.find(j => j.sj === v.serviceJourney.id) : null);
+  const loadingEt = code && !etByLine.has(code) && extraEt.get(code)?.loading;
+  const row = (k, val) => val ? `<dt>${esc(k)}</dt><dd>${val}</dd>` : "";
+  const tripRows = trips.slice(Math.max(0, trips.indexOf(curTrip) - 3), Math.max(0, trips.indexOf(curTrip) - 3) + 10).map(j => {
+    const st = j.finished ? "done" : j.started ? "cur" : "";
+    const late = j.expDep != null && j.aimedDep != null ? Math.round((j.expDep - j.aimedDep) / 60000) : 0;
+    const tail = j.cancelled ? "Innstilt" : j.finished ? "Kjørt" : j.started ? (j.expArr ? `fremme ${clock(j.expArr)}` : "Pågår") : late >= 1 ? `ca. ${clock(j.expDep)}` : "";
+    return `<li class="${st}"><span>${esc(clock(j.aimedDep))}</span><span class="mini" style="--c:${colorFor(j.code)}">${esc(j.code)}</span>
+      <span class="rt" title="${esc(j.origin)} – ${esc(j.dest)}">${esc(j.origin)} → ${esc(j.dest)}</span><span>${esc(tail)}</span></li>`;
+  }).join("");
+  win.innerHTML = `
+    <header>
+      <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
+      <div style="min-width:0"><h2 id="bwTitle">mot ${esc(v.destinationName || "ukjent")}</h2><div class="state ${state.cls}">${esc(state.text)}</div></div>
+      <button class="x" aria-label="Lukk bussvinduet">×</button>
+    </header>
+    <section><h3>Nå</h3><dl>
+      ${row("Forsinkelse", d.text ? `<span class="delay ${d.cls}">${esc(d.text)}</span>` : "")}
+      ${row("Fart", mo && mo.kmh != null ? esc(`${Math.round(mo.kmh)} km/t (snitt siste ${fmtAge(mo.span * 1000)})`) : "")}
+      ${row("Hvor full", occ ? esc(occ) : "")}
+      ${row("Siste melding", esc(`${fmtAge(now - lastRep)} siden`))}
+      ${row("Fra", v.originName ? esc(v.originName) : curTrip ? esc(curTrip.origin) : "")}
+      ${row("Avgang", curTrip?.aimedDep ? esc(`kl. ${clock(curTrip.aimedDep)} (rutetid)`) : "")}
+      ${row("Fremme", curTrip?.expArr ? esc(`ca. kl. ${clock(curTrip.expArr)}`) : "")}
+      ${row("Neste tur", trip.next ? esc(`kl. ${clock(trip.next.expDep)} fra ${trip.next.origin}`) : "")}
+    </dl></section>
+    <section><h3>Forsinkelse mens siden har vært åpen</h3>${sparkline(h?.delays || [], now)}</section>
+    <section><h3>Turer i dag</h3>
+      ${!v.vehicleId ? `<div class="note">Bussen har ingen kjøretøy-ID i dataene.</div>`
+        : trips.length ? `<div class="tally">${done.length} kjørt · ${cur.length ? "1 pågår · " : ""}${plan.length} planlagt${lines.length ? ` · linje ${lines.map(esc).join(", ")}` : ""}</div><ul class="trips">${tripRows}</ul>
+          <div class="note">Telt fra sanntidsrutetidene for ${lines.length > 1 ? "linjene" : "linjen"} bussen kjører. Turer på andre linjer og turer som er tatt ut av sanntidsdataene kommer ikke med.</div>`
+        : loadingEt ? `<div class="note">Henter turer …</div>`
+        : `<div class="note">Fant ingen turer med denne bussen i sanntidsrutetidene. Skyss oppgir trolig ikke hvilken buss som kjører hvilken tur.</div>`}
+    </section>
+    <section><h3>Kjøretøy</h3><dl>
+      ${row("Kjøretøy-ID", v.vehicleId ? esc(v.vehicleId) : "ukjent")}
+      ${row("Selskap", v.operator?.name ? esc(v.operator.name) : v.operator?.operatorRef ? esc(v.operator.operatorRef) : "")}
+      ${row("Linje", esc(`${code}${v.line?.lineName ? " " + v.line.lineName : ""}`))}
+    </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>
+    <button class="go" type="button">Vis på kartet</button>`;
+  win.querySelector(".x").onclick = closeBus;
+  win.querySelector(".go").onclick = () => focusVehicle(busKey);
 }
 
 setView(view);

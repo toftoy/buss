@@ -58,3 +58,12 @@ as "probably in the tunnel".
   its previous trip with expected arrival, or standing ready. A finished bus that already has its next
   trip stays on the map as a hollow marker, "Venter · neste tur …".
 - The bus's own `inCongestion` flag counts as a queue (except at stops), alongside the speed rule.
+
+## Bus window
+
+Tap a bus in the list, in the departures, in the line map, or "Mer om bussen" in its map bubble.
+It shows, live: status (driving, queue, tunnel, waiting), delay, average speed, how full it is
+(when Skyss sends it), last report, the current trip (from, scheduled departure, expected arrival)
+and the next trip; a delay curve built up while the page is open; today's trips for this bus from
+the real-time timetables of its line(s); and vehicle ID, operator and line. Registration number,
+age and fuel are in Entur's vehicle register, which is not open.
