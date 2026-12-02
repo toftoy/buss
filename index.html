@@ -536,10 +536,11 @@ function buildRoute(code, line) {
   const pat = pick(outbound.length ? outbound : pats);
   const quays = pat.quays.filter(q => q.latitude != null).map(q => ({ name: q.name, pos: [q.latitude, q.longitude], sp: q.stopPlace?.id, spName: q.stopPlace?.name }));
   let poly = pat.pointsOnLink?.points ? decodePolyline(pat.pointsOnLink.points) : [];
-  if (poly.length < 2) poly = quays.map(q => q.pos);
+  const shaped = poly.length >= 2;      // true road geometry (not just straight lines between stops)
+  if (!shaped) poly = quays.map(q => q.pos);
   const pxy = poly.map(xy), cum = [0];
   for (let i = 1; i < pxy.length; i++) cum.push(cum[i - 1] + Math.hypot(pxy[i][0] - pxy[i - 1][0], pxy[i][1] - pxy[i - 1][1]));
-  const route = { code, poly, pxy, cum, quays };
+  const route = { code, poly, pxy, cum, quays, shaped };
   let seg = 0;
   for (const q of quays) { const pr = project(route, q.pos, seg); q.d = pr.d; seg = pr.seg; }
   for (let i = 1; i < quays.length; i++) if (quays[i].d < quays[i - 1].d) quays[i].d = quays[i - 1].d;
@@ -547,21 +548,60 @@ function buildRoute(code, line) {
   return route;
 }
 // Which stretches of a route run through a tunnel (both portals close to the route)
+// Which stretches of a route run through a tunnel. Walk along the route and find the longest
+// continuous stretch that stays close to the tunnel's own line; it must cover most of the tunnel.
+// (Looking only at where the portals meet the route goes wrong when a route passes near a portal
+// twice: the whole stretch in between, e.g. the city centre, was taken for tunnel.)
 function routeTunnels(route) {
   const out = [];
+  const samples = route._samples ||= sampleRoute(route, 20);
+  let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity;
+  for (const [, x, y] of samples) { rx0 = Math.min(rx0, x); ry0 = Math.min(ry0, y); rx1 = Math.max(rx1, x); ry1 = Math.max(ry1, y); }
   for (const t of TUNNELS) {
-    const tol = t.approx ? t.radius : 80, tolMid = t.approx ? 300 : 80;
-    const A = project(route, t.pts[0], 0), B = project(route, t.pts.at(-1), 0);
-    if (A.dist > tol || B.dist > tol || Math.abs(A.d - B.d) < t.length * 0.5) continue;
-    // Near both portals is not enough (a route through the city centre passes both ends of
-    // Fløyfjellstunnelen): the route must also run along the tunnel itself.
-    const inside = [0.25, 0.5, 0.75].every(f => project(route, alongPath(t.pts, t.length * f).p, 0).dist <= tolMid);
-    if (!inside) continue;
-    const r = { name: t.name, d0: Math.min(A.d, B.d), d1: Math.max(A.d, B.d) };
+    // Without real road geometry the route is straight lines between stops: allow more slack,
+    // but in proportion to the tunnel so short tunnels near a route aren't picked up
+    const tol = t.approx ? 300 : route.shaped ? 60 : Math.max(60, Math.min(250, t.length * 0.08));
+    const txy = t._xy ||= t.pts.map(xy);
+    let tx0 = Infinity, ty0 = Infinity, tx1 = -Infinity, ty1 = -Infinity;
+    for (const [x, y] of txy) { tx0 = Math.min(tx0, x); ty0 = Math.min(ty0, y); tx1 = Math.max(tx1, x); ty1 = Math.max(ty1, y); }
+    tx0 -= tol; ty0 -= tol; tx1 += tol; ty1 += tol;
+    if (tx0 > rx1 || tx1 < rx0 || ty0 > ry1 || ty1 < ry0) continue;
+    let best = null, start = null, last = null;
+    const close = (x, y) => {
+      if (x < tx0 || x > tx1 || y < ty0 || y > ty1) return false;
+      for (let i = 1; i < txy.length; i++) if (segDist(x, y, txy[i - 1], txy[i]) <= tol) return true;
+      return false;
+    };
+    for (const [d, x, y] of samples) {
+      if (close(x, y)) { if (start == null) start = d; last = d; }
+      else if (start != null) { if (!best || last - start > best.d1 - best.d0) best = { d0: start, d1: last }; start = null; }
+    }
+    if (start != null && (!best || last - start > best.d1 - best.d0)) best = { d0: start, d1: last };
+    if (!best || best.d1 - best.d0 < t.length * 0.6) continue;
+    const r = { name: t.name, d0: best.d0, d1: best.d1 };
     const same = out.find(o => o.name === r.name && o.d0 < r.d1 && r.d0 < o.d1);   // the other tube
     if (same) { same.d0 = Math.min(same.d0, r.d0); same.d1 = Math.max(same.d1, r.d1); } else out.push(r);
   }
   return out;
+}
+// Points every `step` metres along a route: [distance along, x, y]
+function sampleRoute(route, step) {
+  const out = [];
+  for (let i = 1; i < route.pxy.length; i++) {
+    const [ax, ay] = route.pxy[i - 1], [bx, by] = route.pxy[i], L = route.cum[i] - route.cum[i - 1];
+    for (let m = 0; m < L || (m === 0 && L === 0); m += step) {
+      const f = L ? m / L : 0;
+      out.push([route.cum[i - 1] + m, ax + (bx - ax) * f, ay + (by - ay) * f]);
+      if (!L) break;
+    }
+  }
+  const e = route.pxy.at(-1); out.push([route.cum.at(-1), e[0], e[1]]);
+  return out;
+}
+function segDist(px, py, [ax, ay], [bx, by]) {
+  const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+  const t = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
 function project(route, p, fromSeg = 0) {
   const [px, py] = xy(p); let best = { dist: Infinity, d: 0, seg: 0 };
