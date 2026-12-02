@@ -89,11 +89,17 @@ age and fuel are in Entur's vehicle register, which is not open.
   week per world). Termini and interchanges get name signs, routes are drawn in their line colours on
   the roads, buses carry a plate in their line colour, and a compass shows north.
 - **3D** (`view3d.js`): MapLibre GL with OpenFreeMap's free vector tiles and 3D buildings. Buses are
-  little block models in their line colour: wheels, a window band, a light-blue windscreen, an
-  orange destination sign and headlights at the front, and an air-conditioning box on the roof.
-  They bob gently while driving; in a queue the sign and lights blink red/amber. Label
-  "line → destination";
-  they grow when you zoom out so they stay visible. Tap a bus for the bus window. The location
-  button (top right) shows you as a blue dot and follows you while it is on.
+  a real low-poly city bus model (`models/bus.glb`, from Quaternius' CC0 *LowPoly Public Transport
+  Pack*, see `models/CREDITS.md`) drawn with three.js (0.160.1, loaded from unpkg) as a MapLibre
+  custom layer, all buses in a few instanced draw calls. The body is painted in the line colour;
+  windows, windscreen, an amber destination display at the front, headlights and red tail lights
+  make the direction obvious. Close up they are true to size (12 m); further out they grow so they
+  stay visible, and where a building hides a bus it shows faintly through it. A pill above the roof
+  says "line → destination". Soft shadow, wheels that turn while driving, a slight bob and lean in
+  turns; after sunset the headlights light up the road ahead; in a queue the sign and lights blink
+  red/amber; buses probably in a tunnel are see-through. Reduced-motion settings turn the animation
+  off. Tap a bus or its label for the bus window. If three.js or the model can't be loaded, the
+  buses fall back to simple block models. The location button (top right) shows you as a blue dot
+  and follows you while it is on.
 
 Both files load only the first time the view is opened.

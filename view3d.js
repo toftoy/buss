@@ -1,19 +1,35 @@
-// 3D-kart: MapLibre med 3D-bygninger fra OpenFreeMap. Bussene er små klosser i linjefargen,
-// vendt i kjøreretningen, med linjenummer over. Bruker de samme dataene som resten av siden.
+// 3D-kart: MapLibre med 3D-bygninger fra OpenFreeMap. Bussene er en ekte lavpolygon-bussmodell
+// (Quaternius, CC0 – se models/CREDITS.md) tegnet med three.js som et eget MapLibre-lag, lakkert i
+// linjefargen og vendt i kjøreretningen, med et skilt «linje → mål» over taket.
+// Hvis three.js eller modellen ikke lar seg laste, tegnes bussene som enkle klosser (fill-extrusion).
 (() => {
   const STYLE = "https://tiles.openfreemap.org/styles/liberty";
+  const THREE_URL = "https://unpkg.com/three@0.160.1/build/three.module.min.js";
+  const MODEL_URL = "models/bus.glb";
   const host = document.getElementById("map3d");
-  host.innerHTML = `<div class="ml"></div><div class="v3note" hidden></div>`;
+  host.innerHTML = `<div class="ml"></div><div class="v3labels" aria-hidden="true"></div><div class="v3note" hidden></div>`;
   const style = document.createElement("style");
   style.textContent = `
     #map3d .v3note { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); background: var(--panel); color: var(--fg);
       border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; z-index: 2; max-width: 90%; }
     #map3d .maplibregl-ctrl-group button { width: 34px; height: 34px; }
+    #map3d .v3labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+    #map3d .v3l { position: absolute; left: 0; top: 0; display: none; pointer-events: auto; cursor: pointer; white-space: nowrap;
+      font: 700 12px/1 var(--body); color: #fff; background: var(--c); padding: 4px 8px 4px 4px; border-radius: 999px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.35); will-change: transform; }
+    #map3d .v3l b { display: inline-block; background: rgba(255,255,255,.95); color: var(--c); border-radius: 999px; padding: 2px 6px; margin-right: 5px; font-weight: 800; }
+    #map3d .v3l.short { padding: 3px; } #map3d .v3l.short b { margin: 0; }
+    #map3d .v3l::after { content: ""; position: absolute; left: 50%; bottom: -5px; margin-left: -5px; border: 5px solid transparent; border-bottom: 0; border-top-color: var(--c); }
+    #map3d .v3l.tun { opacity: .6; }
+    #map3d .v3l.queue { box-shadow: 0 0 0 2px #f59e0b, 0 1px 3px rgba(0,0,0,.35); }
   `;
   document.head.appendChild(style);
   const note = host.querySelector(".v3note");
+  const labelHost = host.querySelector(".v3labels");
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  const BASE_LEN = 38, BASE_WID = 12, BASE_H = 13;  // metres; exaggerated so buses read at city zoom, and grown when zoomed out
+  // Real size of a city bus. Close up the buses are true to scale; further out they grow so they stay visible.
+  const REAL = { len: 12, wid: 2.55, h: 3.05 };
+  const busScale = z => Math.min(16, z >= 16.5 ? Math.max(1, Math.pow(2, 0.5 * (17.7 - z))) : 1.51 * Math.pow(2, 0.97 * (16.5 - z)));
 
   const map3 = new maplibregl.Map({
     container: host.querySelector(".ml"), style: STYLE,
@@ -27,14 +43,222 @@
   geo.on("error", e => toast(e?.code === 1
     ? "Du har ikke gitt siden lov til å se posisjonen din. Tillat posisjon for siden i nettleseren og prøv igjen."
     : "Fant ikke posisjonen din akkurat nå. Prøv igjen om litt."));
-  let ready = false, running = false, raf = 0, lastPush = 0;
+  let ready = false, running = false, raf = 0, lastPush = 0, lastTs = 0, pointsDirty = false;
   let targets = [];
-  const shown = new Map();          // key -> { lon, lat, b }
+  const shown = new Map();          // key -> { lon, lat, b, mv, phase, spin, roll }
+  let fleet = null;                 // three.js buses, once three and the model have loaded; null = block buses
+  let useBlocks = false;            // true when three.js or the model failed: draw block buses instead
 
   map3.on("error", e => {
     if (!ready) { note.hidden = false; note.textContent = "Fikk ikke lastet 3D-kartet fra OpenFreeMap. Prøv igjen senere."; }
     console.warn("3D-kart:", e?.error?.message || e);
   });
+
+  // ---------- Loading three.js and the bus model ----------
+  // The model is a small binary glTF we made ourselves (models/bus.glb): plain triangles with
+  // position + normal, one material per part. Reading it directly avoids needing three's GLTFLoader.
+  async function loadGlb(url) {
+    if (location.protocol === "file:") throw new Error("the model can't be fetched from a file:// page");
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    const buf = await res.arrayBuffer(), dv = new DataView(buf);
+    if (dv.getUint32(0, true) !== 0x46546C67) throw new Error(`${url}: not a GLB file`);
+    const jsonLen = dv.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+    const bin = 20 + jsonLen + 8;
+    const read = i => {
+      const a = json.accessors[i], bv = json.bufferViews[a.bufferView], n = a.count * 3;
+      const stride = (bv.byteStride || 12) / 4, off = bin + (bv.byteOffset || 0) + (a.byteOffset || 0);
+      const src = new Float32Array(buf, off, ((a.count - 1) * stride + 3)), out = new Float32Array(n);
+      for (let k = 0; k < a.count; k++) for (let c = 0; c < 3; c++) out[k * 3 + c] = src[k * stride + c];
+      return out;
+    };
+    const parts = [];
+    for (const node of json.nodes) {
+      const mesh = json.meshes[node.mesh];
+      if (!mesh) continue;
+      for (const p of mesh.primitives) {
+        const m = json.materials[p.material];
+        parts.push({ name: m.name, at: node.translation || [0, 0, 0], color: m.pbrMetallicRoughness?.baseColorFactor || [1, 1, 1, 1],
+          pos: read(p.attributes.POSITION), nor: read(p.attributes.NORMAL) });
+      }
+    }
+    return parts;
+  }
+
+  // Part ids (shader): 0 fixed colour, 1 paint (line colour), 2 lower paint (darker line colour),
+  // 3 headlights (blink amber in a queue, brighter at night), 4 tail lights, 5 destination sign, 6 roof (pale paint)
+  const PART = { paint: 1, paint_low: 2, headlights: 3, taillights: 4, sign: 5, roof: 6 };
+  function makeFleet(THREE, parts) {
+    // ----- geometry: the body merged into one mesh, one wheel (four instances per bus)
+    const bodyParts = parts.filter(p => p.name !== "tyre" && p.name !== "rim");
+    const wheelParts = parts.filter(p => p.name === "tyre" || p.name === "rim");
+    const axles = parts.filter(p => p.name === "tyre").map(p => p.at);
+    const merge = (list, withPart) => {
+      const n = list.reduce((s, p) => s + p.pos.length, 0);
+      const pos = new Float32Array(n), nor = new Float32Array(n), col = new Float32Array(n), part = withPart ? new Float32Array(n / 3) : null;
+      let o = 0;
+      for (const p of list) {
+        for (let i = 0; i < p.pos.length; i += 3) {
+          for (let c = 0; c < 3; c++) { pos[o + i + c] = p.pos[i + c] + (withPart ? p.at[c] : 0); nor[o + i + c] = p.nor[i + c]; col[o + i + c] = p.color[c]; }
+          if (part) part[(o + i) / 3] = PART[p.name] || 0;
+        }
+        o += p.pos.length;
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+      g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      if (part) g.setAttribute("part", new THREE.BufferAttribute(part, 1));
+      g.computeBoundingBox();
+      return g;
+    };
+    const bodyGeo = merge(bodyParts, true), wheelGeo = merge(wheelParts, false);
+    const bb = bodyGeo.boundingBox;
+    const dims = { len: bb.max.x - bb.min.x, wid: bb.max.z - bb.min.z, h: bb.max.y };
+    const wheelR = wheelGeo.boundingBox.max.y;
+
+    // ----- materials: Lambert with per-bus paint / lamp / sign colours
+    // flat = the whole bus in its line colour, unlit (used for the "x-ray" view through buildings)
+    const bodyMaterial = (opacity, flat = false) => {
+      const m = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+      m.customProgramCacheKey = () => flat ? "bus-flat" : "bus";
+      m.onBeforeCompile = sh => {
+        sh.vertexShader = sh.vertexShader
+          .replace("#include <common>", "#include <common>\nattribute float part;\nattribute vec3 aPaint;\nattribute vec3 aLamp;\nattribute vec3 aSign;\nvarying float vGlow;")
+          .replace("#include <color_vertex>", `vColor = color; vGlow = 0.0;
+            if (part > 0.5 && part < 1.5) vColor = aPaint;
+            else if (part > 1.5 && part < 2.5) vColor = aPaint * 0.62;
+            else if (part > 2.5 && part < 3.5) { vColor = aLamp; vGlow = 1.0; }
+            else if (part > 3.5 && part < 4.5) { vGlow = 0.6; }
+            else if (part > 4.5 && part < 5.5) { vColor = aSign; vGlow = 1.0; }
+            else if (part > 5.5) vColor = aPaint * 0.92 + 0.05;
+            ${flat ? "vColor = aPaint; vGlow = 1.0;" : ""}`);
+        sh.fragmentShader = sh.fragmentShader
+          .replace("#include <common>", "#include <common>\nvarying float vGlow;")
+          .replace("#include <opaque_fragment>", "outgoingLight = mix(outgoingLight, diffuseColor.rgb, vGlow);\n#include <opaque_fragment>");
+      };
+      return m;
+    };
+    // Drawn before the buses, only where something (a building) is in front: blended by hand so it
+    // can go in the opaque pass, which three.js draws first
+    const xrayMat = bodyMaterial(0.4, true);
+    Object.assign(xrayMat, { transparent: false, depthWrite: false, depthFunc: THREE.GreaterDepth, blending: THREE.CustomBlending,
+      blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+    const wheelMaterial = opacity => new THREE.MeshLambertMaterial({ vertexColors: true, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+    // A soft shadow under each bus, and a pool of light in front of it at night
+    const blob = (inner, outer) => {
+      const c = document.createElement("canvas"); c.width = c.height = 64;
+      const x = c.getContext("2d"), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, inner); g.addColorStop(0.55, inner.replace(/[\d.]+\)$/, m => (parseFloat(m) * 0.6) + ")")); g.addColorStop(1, outer);
+      x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+    };
+    const flat = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({ map: blob("rgba(0,0,0,0.5)", "rgba(0,0,0,0)"), transparent: true, depthWrite: false });
+    const beamTex = (() => {   // a fan of light: bright and narrow at the bumper, wide and faint further out
+      const c = document.createElement("canvas"); c.width = 128; c.height = 64;
+      const x = c.getContext("2d"), g = x.createLinearGradient(0, 0, 128, 0);
+      g.addColorStop(0, "rgba(255,212,90,0.75)"); g.addColorStop(1, "rgba(255,212,90,0)");
+      x.filter = "blur(3px)"; x.fillStyle = g;
+      x.beginPath(); x.moveTo(4, 24); x.lineTo(124, 6); x.lineTo(124, 58); x.lineTo(4, 40); x.closePath(); x.fill();
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+    })();
+    const beamMat = new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, depthWrite: false });
+
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xb4b8c0, 2.1));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.3); sun.position.set(-0.45, 1, -0.3); scene.add(sun);
+
+    // Two sets: normal buses, and see-through ones (probably in a tunnel)
+    let cap = 0;
+    const sets = [{ opacity: 1 }, { opacity: 0.35 }];
+    function build(n) {
+      cap = n;
+      for (const s of sets) {
+        for (const m of [s.body, s.wheels, s.shadow, s.beam, s.xray]) if (m) { scene.remove(m); m.dispose(); }
+        const g = new THREE.BufferGeometry();
+        for (const a of ["position", "normal", "color", "part"]) g.setAttribute(a, bodyGeo.getAttribute(a));
+        s.paint = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        s.lamp = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        s.sign = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute("aPaint", s.paint); g.setAttribute("aLamp", s.lamp); g.setAttribute("aSign", s.sign);
+        s.body = new THREE.InstancedMesh(g, s.bodyMat || (s.bodyMat = bodyMaterial(s.opacity)), n);
+        s.wheels = new THREE.InstancedMesh(wheelGeo, s.wheelMat || (s.wheelMat = wheelMaterial(s.opacity)), n * axles.length);
+        s.shadow = new THREE.InstancedMesh(flat, shadowMat, n);
+        s.beam = new THREE.InstancedMesh(flat, beamMat, n);
+        for (const m of [s.body, s.wheels, s.shadow, s.beam]) { m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.count = 0; }
+        s.shadow.renderOrder = 1; s.beam.renderOrder = 2; s.body.renderOrder = 3; s.wheels.renderOrder = 3;
+        if (s.opacity < 1) { s.body.renderOrder = s.wheels.renderOrder = 5; scene.add(s.body, s.wheels); }
+        else {
+          // Where a building hides a bus, show it faintly through the building ("x-ray"), so it never disappears
+          s.xray = new THREE.InstancedMesh(g, xrayMat, n);
+          s.xray.instanceMatrix = s.body.instanceMatrix; s.xray.frustumCulled = false; s.xray.count = 0; s.xray.renderOrder = -1;
+          scene.add(s.shadow, s.beam, s.body, s.wheels, s.xray);
+        }
+      }
+    }
+    build(64);
+
+    const camera = new THREE.Camera();
+    let renderer = null;
+    const M = new THREE.Matrix4(), W = new THREE.Matrix4(), B = new THREE.Matrix4(), X = new THREE.Matrix4(), V = new THREE.Vector3();
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3(), eul = new THREE.Euler(0, 0, 0, "YXZ");
+    const col = new THREE.Color();
+    const setRGB = (attr, i, hexOrRgb) => { col.set(hexOrRgb); attr.array[i * 3] = col.r; attr.array[i * 3 + 1] = col.g; attr.array[i * 3 + 2] = col.b; };
+
+    return {
+      dims, wheelR,
+      // buses: [{ x, z (metres east/south of ref), heading φ, k, bob, roll, spin, paint, lamp, sign, tun, night }]
+      render(gl, matrix, ref, buses) {
+        if (!renderer) {
+          renderer = new THREE.WebGLRenderer({ canvas: map3.getCanvas(), context: gl, antialias: true });
+          renderer.autoClear = false;
+          renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        }
+        if (buses.length > cap) build(Math.ceil(buses.length * 1.5));
+        const n = [0, 0], nw = [0, 0];
+        for (const b of buses) {
+          const s = sets[b.tun ? 1 : 0], i = n[b.tun ? 1 : 0]++;
+          eul.set(b.roll, b.heading, 0); quat.setFromEuler(eul);
+          pos.set(b.x, b.bob, b.z); scl.set(b.k, b.k, b.k);
+          B.compose(pos, quat, scl);
+          s.body.setMatrixAt(i, B);
+          setRGB(s.paint, i, b.paint); setRGB(s.lamp, i, b.lamp); setRGB(s.sign, i, b.sign);
+          for (const a of axles) {
+            X.makeRotationZ(-b.spin).setPosition(a[0], a[1], a[2]);
+            s.wheels.setMatrixAt(nw[b.tun ? 1 : 0]++, M.multiplyMatrices(B, X));
+          }
+          if (!b.tun) {
+            pos.set(b.x, 0.04 * b.k, b.z); eul.set(0, b.heading, 0); quat.setFromEuler(eul);
+            scl.set(dims.len * 1.12 * b.k, 1, dims.wid * 1.9 * b.k);
+            s.shadow.setMatrixAt(i, M.compose(pos, quat, scl));
+            if (b.night) {
+              const f = (dims.len / 2 + 4) * b.k;
+              pos.set(b.x + Math.cos(b.heading) * f, 0.06 * b.k, b.z - Math.sin(b.heading) * f);
+              scl.set(8.4 * b.k, 1, 6 * b.k);
+            } else scl.set(0, 0, 0);
+            s.beam.setMatrixAt(i, M.compose(pos, quat, scl));
+          }
+        }
+        for (const [j, s] of sets.entries()) {
+          s.body.count = s.shadow.count = s.beam.count = n[j]; s.wheels.count = nw[j];
+          if (s.xray) s.xray.count = ref.xray ? n[j] : 0;
+          for (const m of [s.body, s.wheels, s.shadow, s.beam]) m.instanceMatrix.needsUpdate = true;
+          s.paint.needsUpdate = s.lamp.needsUpdate = s.sign.needsUpdate = true;
+        }
+        // Local metres (x east, y up, z south) around ref, into MapLibre's mercator clip space
+        W.makeTranslation(ref.x, ref.y, 0).scale(V.set(ref.s, -ref.s, ref.s)).multiply(X.makeRotationX(Math.PI / 2));
+        camera.projectionMatrix.fromArray(matrix).multiply(W);
+        renderer.resetState();
+        renderer.render(scene, camera);
+      }
+    };
+  }
+  const fleetReady = Promise.all([import(THREE_URL), loadGlb(MODEL_URL)])
+    .then(([THREE, parts]) => makeFleet(THREE, parts))
+    .catch(e => { console.warn("3D-kart: bruker enkle klosser for bussene, fikk ikke lastet 3D-modellen:", e?.message || e); return null; });
+
   map3.on("load", () => {
     map3.addSource("routes3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map3.addSource("buses3d", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
@@ -44,20 +268,18 @@
       paint: { "line-color": ["get", "color"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2, 16, 6], "line-opacity": 0.75 } }, firstSymbol);
     map3.addLayer({ id: "queue3d", type: "circle", source: "labels3d", filter: ["==", ["get", "queue"], true],
       paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 8, 17, 26], "circle-color": "#f59e0b", "circle-opacity": 0.35, "circle-pitch-alignment": "map" } });
-    // Each bus is a little model made of blocks (wheels, body, windows, roof, sign, lights)
+    // Fallback: each bus as a little model made of blocks (only used if three.js or the model failed)
     const busPaint = op => ({ "fill-extrusion-color": ["get", "color"], "fill-extrusion-height": ["get", "h"], "fill-extrusion-base": ["get", "base"], "fill-extrusion-opacity": op, "fill-extrusion-vertical-gradient": true });
     map3.addLayer({ id: "buses3d", type: "fill-extrusion", source: "buses3d", filter: ["!=", ["get", "tun"], true], paint: busPaint(1) });
     map3.addLayer({ id: "buses3d-tun", type: "fill-extrusion", source: "buses3d", filter: ["==", ["get", "tun"], true], paint: busPaint(0.35) });
-    map3.addLayer({ id: "labels3d", type: "symbol", source: "labels3d",
-      layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-offset": [0, -1.6], "text-allow-overlap": true, "text-ignore-placement": true },
-      paint: { "text-color": "#ffffff", "text-halo-color": ["get", "color"], "text-halo-width": 2.5 } });
-    for (const id of ["buses3d", "buses3d-tun", "labels3d"]) {
-      map3.on("click", id, e => { const k = e.features?.[0]?.properties?.key; if (k) openBus(k); });
-      map3.on("mouseenter", id, () => { map3.getCanvas().style.cursor = "pointer"; });
-      map3.on("mouseleave", id, () => { map3.getCanvas().style.cursor = ""; });
-    }
+    // The three.js buses; also tracks the camera matrix for the labels and for tapping a bus
+    map3.addLayer({ id: "buses3d-gl", type: "custom", renderingMode: "3d", render: (gl, matrix) => renderGl(gl, matrix) });
+    map3.on("click", e => { const k = pick(e.point); if (k) openBus(k); });
+    let hoverT = 0;
+    map3.on("mousemove", e => { if (e.originalEvent.timeStamp - hoverT < 80) return; hoverT = e.originalEvent.timeStamp; map3.getCanvas().style.cursor = pick(e.point) ? "pointer" : ""; });
     map3.on("zoomend", () => push());
     ready = true;
+    fleetReady.then(f => { fleet = f; useBlocks = !f; push(); map3.triggerRepaint(); });
     update(Date.now());
   });
 
@@ -65,42 +287,43 @@
     const i = colorIdx(code);
     return (i == null ? "" : getComputedStyle(document.documentElement).getPropertyValue(`--c${i}`).trim()) || "#7d8a84";
   };
+  const isNight = () => {
+    if (window.View3D?.night != null) return !!window.View3D.night;
+    // Sun below the horizon in Bergen (rough solar elevation, good to a degree or two)
+    const d = new Date(), day = (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5;
+    const decl = -23.44 * Math.cos(2 * Math.PI / 365 * (day + 10)) * Math.PI / 180;
+    const hourAngle = ((d.getUTCHours() + d.getUTCMinutes() / 60 + 5.32 / 15) - 12) * 15 * Math.PI / 180, lat = 60.39 * Math.PI / 180;
+    return Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(hourAngle) < Math.sin(-3 * Math.PI / 180);
+  };
+
+  // ---------- Fallback block buses ----------
   // A bus model as blocks around (lon, lat), rotated to its bearing. Each block is
   // [from, to] along the bus (+ is the front), [from, to] across it, and its base and top height.
   const GLASS = "#1f2b3a", TYRE = "#1a1a1a", ROOFBOX = "#d9dde2";
   function busModel(t, s, ts) {
-    const k = Math.min(6, Math.max(1, Math.pow(2, 15 - map3.getZoom())));
-    const len = BASE_LEN * k, wid = BASE_WID * k, H = BASE_H * k, L = len / 2, Wd = wid / 2;
+    const k = busScale(map3.getZoom());
+    const len = REAL.len * k, wid = REAL.wid * k, H = REAL.h * k, L = len / 2, Wd = wid / 2;
     const { lon, lat } = s, b = s.b * Math.PI / 180;
     const dLat = 1 / 110540, dLon = 1 / (111320 * Math.cos(lat * Math.PI / 180));
     const fx = Math.sin(b), fy = Math.cos(b), px = Math.cos(b), py = -Math.sin(b);
     const pt = (a, c) => [lon + (fx * a + px * c) * dLon, lat + (fy * a + py * c) * dLat];
     const box = ([a0, a1], [c0, c1]) => [[pt(a0, c0), pt(a1, c0), pt(a1, c1), pt(a0, c1), pt(a0, c0)]];
-    // a gentle bob while driving, hazard blink while queueing
     const bob = s.mv && !reduceMotion ? Math.sin(ts / 140 + s.phase) * 0.025 * H : 0;
-    const blinkOn = t.queue && Math.floor(ts / 450) % 2 === 0;
+    const blinkOn = t.queue && (reduceMotion || Math.floor(ts / 450) % 2 === 0);
     const light = t.queue ? (blinkOn ? "#ffb020" : "#5a4a20") : "#fff4c2";
     const sign = t.queue ? (blinkOn ? "#ff4d3d" : "#7a2a22") : "#ffb347";
     const parts = [
-      // wheels
       [[L * 0.42, L * 0.7], [Wd * 0.72, Wd * 1.04], 0, 0.27 * H, TYRE],
       [[L * 0.42, L * 0.7], [-Wd * 1.04, -Wd * 0.72], 0, 0.27 * H, TYRE],
       [[-L * 0.78, -L * 0.5], [Wd * 0.72, Wd * 1.04], 0, 0.27 * H, TYRE],
       [[-L * 0.78, -L * 0.5], [-Wd * 1.04, -Wd * 0.72], 0, 0.27 * H, TYRE],
-      // lower body in the line colour
       [[-L, L], [-Wd, Wd], 0.12 * H + bob, 0.55 * H + bob, t.color],
-      // window band all round, with the windscreen flush at the front
       [[-L * 0.97, L], [-Wd * 0.95, Wd * 0.95], 0.55 * H + bob, 0.84 * H + bob, GLASS],
-      // roof
       [[-L, L * 0.96], [-Wd, Wd], 0.84 * H + bob, H + bob, lighten(t.color, 0.12)],
-      // windscreen: lighter glass than the side windows, so the front is easy to spot
       [[L * 0.93, L * 1.01], [-Wd * 0.9, Wd * 0.9], 0.5 * H + bob, 0.85 * H + bob, "#7fb2d9"],
-      // destination sign above the windscreen, sticking out at the front
       [[L * 0.86, L * 1.07], [-Wd * 0.85, Wd * 0.85], 0.84 * H + bob, 1.04 * H + bob, sign],
-      // headlights
       [[L * 0.99, L * 1.04], [Wd * 0.5, Wd * 0.85], 0.2 * H + bob, 0.33 * H + bob, light],
       [[L * 0.99, L * 1.04], [-Wd * 0.85, -Wd * 0.5], 0.2 * H + bob, 0.33 * H + bob, light],
-      // air-conditioning box on the roof
       [[-L * 0.35, L * 0.15], [-Wd * 0.5, Wd * 0.5], H + bob, 1.13 * H + bob, ROOFBOX]
     ];
     return parts.map(([a, c, base, h, color]) => ({ geom: box(a, c), base, h, color }));
@@ -113,6 +336,7 @@
   };
   const shortDest = d => { d = String(d || "").replace(/\s+terminal$/i, ""); return d.length > 16 ? d.slice(0, 15) + "…" : d; };
 
+  // ---------- Data ----------
   function update(now) {
     if (!ready) return;
     // Routes of the chosen lines
@@ -130,48 +354,191 @@
       const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now);
       const [lat, lon] = displayPos(v, g);
       const b = g && !g.overdue ? g.heading : (typeof v.bearing === "number" ? v.bearing : 0);
-      targets.push({ key: keyOf(v), code, dest: v.destinationName, lat, lon, b, color: cssColor(code), tun: !!(g && !g.overdue), queue: mo?.state === "queue", wait: !!trip.waiting });
+      targets.push({ key: keyOf(v), code, mine, dest: v.destinationName, lat, lon, b, color: cssColor(code), tun: !!(g && !g.overdue), queue: mo?.state === "queue", wait: !!trip.waiting });
     }
     for (const k of [...shown.keys()]) if (!targets.some(t => t.key === k)) shown.delete(k);
     kick();
   }
-  function push(ts = performance.now()) {
-    const buses = [], labels = [];
+
+  // ---------- Labels (HTML pills above the roofs) ----------
+  const labels = new Map();         // key -> { el, text, w, h, x, y, on }
+  function labelFor(t) {
+    let L = labels.get(t.key);
+    if (!L) {
+      const el = document.createElement("div");
+      el.className = "v3l";
+      el.addEventListener("click", ev => { ev.stopPropagation(); openBus(t.key); });
+      labelHost.appendChild(el);
+      L = { el, text: "", w: 0, h: 0, x: -1, y: -1, on: false };
+      labels.set(t.key, L);
+    }
+    const short = map3.getZoom() < 13.6;
+    const text = short || !t.dest ? t.code : `${t.code} → ${shortDest(t.dest)}`;
+    const cls = `v3l${short || !t.dest ? " short" : ""}${t.tun ? " tun" : ""}${t.queue ? " queue" : ""}`;
+    if (L.text !== text || L.cls !== cls || L.color !== t.color) {
+      L.el.className = cls; L.el.style.setProperty("--c", t.color);
+      L.el.innerHTML = "";
+      const b = document.createElement("b"); b.textContent = t.code; L.el.appendChild(b);
+      if (!(short || !t.dest)) L.el.appendChild(document.createTextNode(`→ ${shortDest(t.dest)}`));
+      L.text = text; L.cls = cls; L.color = t.color; L.w = 0;
+    }
+    return L;
+  }
+
+  // ---------- Projection helpers ----------
+  let mat = null;                  // MapLibre's custom-layer matrix: mercator (0..1) → clip space
+  const mercX = lon => (180 + lon) / 360;
+  const mercY = lat => (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))) / 360;
+  const meterScale = lat => 1 / (40075016.686 * Math.cos(lat * Math.PI / 180));   // mercator units per metre
+  const proj = [0, 0, 0, 0];
+  function project(x, y, z) {      // mercator → CSS pixels; returns false if behind the camera
+    const m = mat;
+    const cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (cw <= 1e-6) return false;
+    const c = map3.getCanvas();
+    proj[0] = (cx / cw + 1) / 2 * c.clientWidth; proj[1] = (1 - cy / cw) / 2 * c.clientHeight; proj[2] = cw;
+    return true;
+  }
+  // Footprint of a bus in screen space: the box around its 8 corners
+  function screenBox(t, s, k) {
+    const dims = fleet?.dims || REAL, ms = meterScale(s.lat), b = s.b * Math.PI / 180;
+    const fx = Math.sin(b), fy = -Math.cos(b), px = Math.cos(b), py = Math.sin(b);   // mercator y points south
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, w = 0;
+    for (const a of [-1, 1]) for (const c of [-1, 1]) for (const h of [0, 1]) {
+      const al = a * dims.len / 2 * k, cr = c * dims.wid / 2 * k;
+      if (!project(mercX(s.lon) + (fx * al + px * cr) * ms, mercY(s.lat) + (fy * al + py * cr) * ms, h * dims.h * k * ms)) return null;
+      x0 = Math.min(x0, proj[0]); x1 = Math.max(x1, proj[0]); y0 = Math.min(y0, proj[1]); y1 = Math.max(y1, proj[1]); w = Math.max(w, proj[2]);
+    }
+    return { x0, y0, x1, y1, w };
+  }
+  function pick(pt) {
+    if (!mat) return null;
+    const k = busScale(map3.getZoom());
+    let best = null;
     for (const t of targets) {
       const s = shown.get(t.key);
       if (!s) continue;
-      const props = { key: t.key, color: t.color, tun: t.tun, queue: t.queue, label: t.dest ? `${t.code} → ${shortDest(t.dest)}` : t.code };
-      for (const part of busModel(t, s, ts))
-        buses.push({ type: "Feature", properties: { ...props, color: part.color, base: part.base, h: part.h }, geometry: { type: "Polygon", coordinates: part.geom } });
-      labels.push({ type: "Feature", properties: props, geometry: { type: "Point", coordinates: [s.lon, s.lat] } });
+      const r = screenBox(t, s, k);
+      if (!r || pt.x < r.x0 - 4 || pt.x > r.x1 + 4 || pt.y < r.y0 - 4 || pt.y > r.y1 + 4) continue;
+      if (!best || r.w < best.w) best = { key: t.key, w: r.w };
+    }
+    return best?.key || null;
+  }
+
+  // ---------- Drawing ----------
+  const glBuses = [];              // reused per frame
+  function renderGl(gl, matrix) {
+    mat = matrix;
+    if (!running) return;
+    const z = map3.getZoom(), k = busScale(z), ts = performance.now();
+    const c = map3.getCenter(), ref = { x: mercX(c.lng), y: mercY(c.lat), s: meterScale(c.lat), xray: z < 16.6 };
+    const night = isNight();
+    const dims = fleet?.dims || REAL;
+    // Labels: project a point above each roof, place pills greedily (queueing / chosen lines first, then nearest)
+    const cand = [];
+    for (const t of targets) {
+      const s = shown.get(t.key);
+      if (!s) continue;
+      const ms = meterScale(s.lat);
+      if (!project(mercX(s.lon), mercY(s.lat), (dims.h + 1.2) * k * ms)) continue;
+      cand.push({ t, x: proj[0], y: proj[1], d: proj[2] });
+    }
+    const cw = map3.getCanvas().clientWidth, ch = map3.getCanvas().clientHeight;
+    cand.sort((a, b) => (b.t.queue - a.t.queue) || (b.t.mine - a.t.mine) || (a.d - b.d));
+    const placed = [], seen = new Set();
+    for (const c of cand) {
+      if (c.x < -150 || c.x > cw + 150 || c.y < -40 || c.y > ch + 40) continue;
+      const L = labelFor(c.t);
+      if (!L.w) { L.el.style.display = "block"; L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; if (!L.on) L.el.style.display = "none"; }
+      const r = { x0: c.x - L.w / 2, x1: c.x + L.w / 2, y0: c.y - L.h - 6, y1: c.y };
+      if (placed.some(p => r.x0 < p.x1 && r.x1 > p.x0 && r.y0 < p.y1 && r.y1 > p.y0)) continue;
+      placed.push(r); seen.add(c.t.key);
+      const x = Math.round(r.x0), y = Math.round(r.y0);
+      if (x !== L.x || y !== L.y) { L.el.style.transform = `translate(${x}px,${y}px)`; L.x = x; L.y = y; }
+      if (!L.on) { L.el.style.display = "block"; L.on = true; }
+      const zi = String(1000 - placed.length);
+      if (L.el.style.zIndex !== zi) L.el.style.zIndex = zi;
+    }
+    for (const [key, L] of labels) {
+      if (!seen.has(key) && L.on) { L.el.style.display = "none"; L.on = false; }
+      if (!shown.has(key)) { L.el.remove(); labels.delete(key); }
+    }
+    if (!fleet) return;
+    // Buses
+    glBuses.length = 0;
+    const blink = !reduceMotion && Math.floor(ts / 450) % 2 === 0;
+    for (const t of targets) {
+      const s = shown.get(t.key);
+      if (!s) continue;
+      const ms = meterScale(s.lat);
+      const moving = s.mv && !reduceMotion;
+      const lampOn = t.queue ? (reduceMotion || blink) : true;
+      glBuses.push({
+        x: (mercX(s.lon) - ref.x) / ref.s, z: (mercY(s.lat) - ref.y) / ref.s,
+        heading: Math.PI / 2 - s.b * Math.PI / 180, k: k * ms / ref.s,
+        bob: moving ? (1 + Math.sin(ts / 160 + s.phase)) * 0.03 * k : 0,
+        roll: reduceMotion ? 0 : s.roll, spin: s.spin,
+        paint: t.color, tun: t.tun, night,
+        lamp: t.queue ? (lampOn ? "#ffae1a" : "#4a3a1c") : night ? "#fff6d0" : "#f3ecd2",
+        sign: t.queue ? (lampOn ? "#ff4a36" : "#6a231c") : "#ffb12e"
+      });
+    }
+    fleet.render(gl, matrix, ref, glBuses);
+  }
+
+  function push(ts = performance.now()) {
+    const buses = [], pts = [];
+    for (const t of targets) {
+      const s = shown.get(t.key);
+      if (!s) continue;
+      if (useBlocks) for (const part of busModel(t, s, ts))
+        buses.push({ type: "Feature", properties: { key: t.key, tun: t.tun, color: part.color, base: part.base, h: part.h }, geometry: { type: "Polygon", coordinates: part.geom } });
+      pts.push({ type: "Feature", properties: { key: t.key, queue: t.queue }, geometry: { type: "Point", coordinates: [s.lon, s.lat] } });
     }
     map3.getSource("buses3d")?.setData({ type: "FeatureCollection", features: buses });
-    map3.getSource("labels3d")?.setData({ type: "FeatureCollection", features: labels });
+    map3.getSource("labels3d")?.setData({ type: "FeatureCollection", features: pts });
   }
   function frame(ts) {
     raf = 0;
     if (!running || !ready) return;
-    let moving = false;
+    const dt = Math.min(100, lastTs ? ts - lastTs : 16); lastTs = ts;
+    let moving = false, pointsMoved = false;
+    // Glide towards each new position (about a second), and turn a little faster than that
+    const f = reduceMotion ? 1 : 1 - Math.exp(-dt / 320), fb = reduceMotion ? 1 : 1 - Math.exp(-dt / 180);
+    const wheelR = (fleet?.wheelR || 0.5) * busScale(map3.getZoom());
     for (const t of targets) {
       let s = shown.get(t.key);
-      if (!s) { s = { lon: t.lon, lat: t.lat, b: t.b, mv: false, phase: Math.random() * 6 }; shown.set(t.key, s); moving = true; continue; }
-      const f = reduceMotion ? 1 : 0.06;
-      s.lon += (t.lon - s.lon) * f; s.lat += (t.lat - s.lat) * f;
-      s.b += (((t.b - s.b + 540) % 360) - 180) * (reduceMotion ? 1 : 0.15);
-      s.mv = Math.abs(t.lon - s.lon) + Math.abs(t.lat - s.lat) > 1e-7;
-      if (s.mv) moving = true;
+      if (!s) { s = { lon: t.lon, lat: t.lat, b: t.b, mv: false, phase: Math.random() * 6, spin: 0, roll: 0 }; shown.set(t.key, s); pointsMoved = true; continue; }
+      const dLon = (t.lon - s.lon) * f, dLat = (t.lat - s.lat) * f;
+      s.lon += dLon; s.lat += dLat;
+      const db = (((t.b - s.b + 540) % 360) - 180) * fb;
+      s.b += db;
+      s.mv = Math.abs(t.lon - s.lon) + Math.abs(t.lat - s.lat) > 2e-7;
+      const metres = Math.hypot(dLon * 111320 * Math.cos(s.lat * Math.PI / 180), dLat * 110540);
+      if (!reduceMotion) {
+        s.spin = (s.spin + metres / wheelR) % (Math.PI * 2);
+        // lean out of the turn a little while turning
+        s.roll += (Math.max(-0.06, Math.min(0.06, -db * 0.02 * Math.min(1, metres * 4))) - s.roll) * 0.15;
+      }
+      if (s.mv || Math.abs(db) > 0.01 || Math.abs(s.roll) > 0.002) { moving = true; pointsMoved = true; }
     }
-    // Keep animating while buses move (bob) or queue (blinking lights); otherwise rest
     const blinking = !reduceMotion && targets.some(t => t.queue);
-    if (ts - lastPush > (moving ? 45 : 150) || !(moving || blinking)) { push(ts); lastPush = ts; }
-    if (moving || blinking) raf = requestAnimationFrame(frame);
+    // GeoJSON (queue rings; block buses in the fallback) is cheaper to refresh less often
+    if (pointsMoved) pointsDirty = true;
+    if ((pointsDirty && (!pointsMoved || ts - lastPush > (useBlocks ? 45 : 120))) || (useBlocks && blinking && ts - lastPush > 150)) {
+      push(ts); lastPush = ts; pointsDirty = pointsMoved;
+    }
+    map3.triggerRepaint();
+    if (moving || blinking) raf = requestAnimationFrame(frame); else lastTs = 0;
   }
   const kick = () => { if (running && ready && !raf) raf = requestAnimationFrame(frame); };
 
   window.View3D = {
-    show() { running = true; requestAnimationFrame(() => map3.resize()); update(Date.now()); },
-    hide() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; },
+    show() { running = true; labelHost.hidden = false; requestAnimationFrame(() => map3.resize()); update(Date.now()); },
+    hide() { running = false; labelHost.hidden = true; if (raf) cancelAnimationFrame(raf); raf = 0; lastTs = 0; },
     update(now) { if (running) update(now); },
-    map: map3
+    map: map3,
+    night: null      // null = follow the sun; true/false to force headlights on/off
   };
 })();
