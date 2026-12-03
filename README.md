@@ -14,13 +14,32 @@ No API key is needed.
 - **Kart**: geographic map with route lines for the favourite lines.
 - **Linjekart**: a metro-style network map of the chosen lines. Stops come from Entur's Journey
   Planner API and are merged per stop place, so lines that share stops run side by side and split,
-  meet and cross where they really do. Junctions start from their real positions and are pulled
-  toward horizontal, vertical and 45° directions. Route variants that reach other stops get their own track.
-  Stops listed in `STOP_AREAS` (index.html) are shown as one stop area, e.g. Festplassen and
-  Olav Kyrres gate on either side of Byparken. Tunnel portals and the points where lines split inside a tunnel are invisible junctions, so lines
-  sharing a tunnel tube (26 and 27 in Fløyfjellstunnelen) run as one dashed bundle and split where
-  the tunnel does; two stretches never leave a junction in the same direction. Drag to pan, scroll or pinch to zoom. Buses are
-  placed between stops with an arrow showing their direction.
+  meet and cross where they really do. Stops listed in `STOP_AREAS` (index.html) are shown as one
+  stop area, e.g. Festplassen and Olav Kyrres gate on either side of Byparken. Route variants that
+  reach other stops get their own track; where a line's variants only differ by a stop or two on
+  one-way streets (Bryggen one way, Bradbenken the other) the line is drawn as one track through
+  all of them.
+
+  The layout follows automatic metro-map research (LOOM; Bast, Brosi & Storandt, "Metro Maps on
+  Octilinear Grid Graphs", 2020): runs of stops between junctions become chains; a stress layout
+  started from geography gives every ordinary hop about one grid cell (shared stretches a bit more,
+  long stopless hops such as a tunnel up to five), so north stays up and the dense centre gets
+  room; junctions are snapped to an octilinear grid and every chain is routed on it with A*, with
+  costs for bends, for straying from the stress layout and for moving a junction. Grid edges and
+  nodes used by one chain are closed to the others, so lines never run on top of each other unless
+  they share stops, and only cross at right angles where they must. Lines are then ordered within
+  each chain to avoid crossings at junctions. Tunnel portals and the points where lines split
+  inside a tunnel are invisible junctions, so lines sharing a tunnel tube (26 and 27 in
+  Fløyfjellstunnelen) run as one dashed bundle, split where the tunnel does and get the tunnel's
+  name once, along the tunnel. The layout is computed once per set of lines (about 15–70 ms) and
+  reused at every update.
+
+  Labels never cover a line, a stop or another label, and are never nearer to another stop than
+  to their own; termini and interchanges are placed first (bold). Labels depend on the zoom level:
+  zoomed out they are drawn larger and only those that fit are shown, zoomed in every stop is
+  named; every stop also has its name on hover. Drag to pan, scroll or pinch to zoom, "Alt" shows
+  everything. Buses are placed between stops on their line's track with an arrow showing their
+  direction; tap one to open it.
 
 ## Tunnels
 
@@ -39,8 +58,8 @@ as using a tunnel if its route runs along the tunnel itself, not just near both 
 through the city centre passes both ends of Fløyfjellstunnelen), and a bus is only placed in a
 tunnel its line uses.
 
-In the line map, each hop between stops is drawn from its real length (one step for an ordinary
-hop, up to four for a long hop without stops), so a tunnel bypass reads as a separate route.
+In the line map, each hop between stops is drawn from its real length (one grid cell for an
+ordinary hop, up to five for a long hop without stops), so a tunnel bypass reads as a separate route.
 
 ## Deviation messages
 

@@ -862,7 +862,7 @@ function renderMap(now) {
 // 4. Within each chain the lines are ordered to avoid crossings at junctions, then drawn side by
 //    side.
 const GRID = 40;                // px per grid cell (an ordinary hop between stops is about one cell)
-const LINE_W = 6, LINE_SEP = 7.5, HOP_PER_LINE = 0.15, GEO_MIX = 0;
+const LINE_W = 6, LINE_SEP = 7.5, HOP_PER_LINE = 0.15;
 let net = null, netKey = "";
 const vb = { x: 0, y: 0, w: 1000, h: 1000, fitted: false };
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -1038,7 +1038,7 @@ function stressLayout(keys, adj, geoPos, iters) {
     const k = i * n + j;
     const g = Math.hypot(X[i] - X[j], Y[i] - Y[j]);
     if (D[k] === Infinity) { D[k] = Math.max(1, g); Wt[k] = 0.3 / (D[k] * D[k]); }
-    else { D[k] = Math.max(Math.min(1, D[k]), GEO_MIX * g + (1 - GEO_MIX) * D[k]); Wt[k] = 1 / (D[k] * D[k]); }
+    else Wt[k] = 1 / (D[k] * D[k]);
   }
   for (let it = 0; it < iters; it++) {
     for (let i = 0; i < n; i++) {
@@ -1537,6 +1537,12 @@ class PolyIndex {
   box(poly) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }
   *cells(b) { const c = this.cell; for (let y = Math.floor(b[1] / c); y <= Math.floor(b[3] / c); y++) for (let x = Math.floor(b[0] / c); x <= Math.floor(b[2] / c); x++) yield x + "," + y; }
   add(poly, kind) { const it = { poly, kind, b: this.box(poly) }; (this.items ||= []).push(it); for (const k of this.cells(it.b)) { if (!this.m.has(k)) this.m.set(k, []); this.m.get(k).push(it); } }
+  any(poly) {
+    const b = this.box(poly);
+    for (const k of this.cells(b)) for (const it of this.m.get(k) || [])
+      if (it.b[0] < b[2] && it.b[2] > b[0] && it.b[1] < b[3] && it.b[3] > b[1] && polysOverlap(poly, it.poly)) return true;
+    return false;
+  }
   hits(poly) {
     const b = this.box(poly), seen = new Set(), out = [];
     for (const k of this.cells(b)) for (const it of this.m.get(k) || []) {
@@ -1550,7 +1556,7 @@ let measureCtx = null;
 function textWidth(s, font) {
   measureCtx ||= document.createElement("canvas").getContext("2d");
   if (!measureCtx) return s.length * 6.4;
-  measureCtx.font = font;
+  if (measureCtx.font !== font) measureCtx.font = font;
   return measureCtx.measureText(s).width;
 }
 
@@ -1660,13 +1666,23 @@ function placeLabels(svg, K) {
     }
     // A label nearer to another stop than to its own would name the wrong stop
     const own = [(s.A[0] + s.B[0]) / 2, (s.A[1] + s.B[1]) / 2];
-    for (const c of cands) {
-      const d0 = polyDist(c.poly, own), near = [];
-      for (const key of stopHash.near(own, d0 + 40 * K)) if (key !== k) near.push(key);
-      if (near.some(key => { const o = stops.get(key); return polyDist(c.poly, [(o.A[0] + o.B[0]) / 2, (o.A[1] + o.B[1]) / 2]) < d0 - 1; })) c.pen += 3;
-    }
+    const ambiguous = c => {
+      const d0 = polyDist(c.poly, own);
+      for (const key of stopHash.near(own, d0 + 40 * K)) {
+        if (key === k) continue;
+        const o = stops.get(key);
+        if (polyDist(c.poly, [(o.A[0] + o.B[0]) / 2, (o.A[1] + o.B[1]) / 2]) < d0 - 1) return 3;
+      }
+      return 0;
+    };
     cands.sort((a, b) => a.pen - b.pen);
-    let pick = cands.find(c => !idx.hits(c.poly).length);
+    let pick = null, bestPen = Infinity;
+    for (const c of cands) {
+      if (c.pen >= bestPen) break;
+      if (idx.any(c.poly)) continue;
+      const p = c.pen + ambiguous(c);
+      if (p < bestPen) { bestPen = p; pick = c; }
+    }
     if (!pick && imp) {
       // termini and interchanges: rather over a line than nameless (but never over another label;
       // zoomed out, they wait until there is room)
@@ -1706,7 +1722,7 @@ function placeLabels(svg, K) {
           const ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy * side, ny = ux * side, off = half + 4 * K + h / 2;
           const cx = at.p[0] + nx * off, cy = at.p[1] + ny * off;
           const poly = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map(([x, y]) => [cx + x * ux - y * uy, cy + x * uy + y * ux]);
-          if (!idx.hits(poly).length) { pick = { cx, cy, ang, poly }; break; }
+          if (!idx.any(poly)) { pick = { cx, cy, ang, poly }; break; }
         }
         if (pick) break;
       }
