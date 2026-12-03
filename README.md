@@ -15,8 +15,10 @@ No API key is needed.
 - **Linjekart**: a metro-style network map of the chosen lines. Stops come from Entur's Journey
   Planner API and are merged per stop place, so lines that share stops run side by side and split,
   meet and cross where they really do. Junctions start from their real positions and are pulled
-  toward horizontal, vertical and 45° directions. Route variants that reach other stops (e.g. line
-  26 through Fløyfjellstunnelen) get their own track. Drag to pan, scroll or pinch to zoom. Buses are
+  toward horizontal, vertical and 45° directions. Route variants that reach other stops get their own track.
+  Tunnel portals and the points where lines split inside a tunnel are invisible junctions, so lines
+  sharing a tunnel tube (26 and 27 in Fløyfjellstunnelen) run as one dashed bundle and split where
+  the tunnel does; two stretches never leave a junction in the same direction. Drag to pan, scroll or pinch to zoom. Buses are
   placed between stops with an arrow showing their direction.
 
 ## Tunnels

@@ -627,9 +627,11 @@ function routeTunnels(route) {
       else if (start != null) { if (!best || last - start > best.d1 - best.d0) best = { d0: start, d1: last }; start = null; }
     }
     if (start != null && (!best || last - start > best.d1 - best.d0)) best = { d0: start, d1: last };
-    if (!best || best.d1 - best.d0 < t.length * 0.6) continue;
+    // Most of a short tunnel; for long tunnels with branches (Fløyfjellstunnelen splits inside the
+    // mountain) a good part of one piece is enough, and same-named pieces are joined below
+    if (!best || best.d1 - best.d0 < Math.min(t.length * 0.6, Math.max(300, t.length * 0.35))) continue;
     const r = { name: t.name, d0: best.d0, d1: best.d1 };
-    const same = out.find(o => o.name === r.name && o.d0 < r.d1 && r.d0 < o.d1);   // the other tube
+    const same = out.find(o => o.name === r.name && o.d0 < r.d1 + 100 && r.d0 < o.d1 + 100);   // the other tube or branch
     if (same) { same.d0 = Math.min(same.d0, r.d0); same.d1 = Math.max(same.d1, r.d1); } else out.push(r);
   }
   return out;
@@ -894,6 +896,47 @@ function elbow(A, B) {
   return [A, P1, P2, B];
 }
 
+// Points where routes enter, leave or split inside a tunnel. Where two lines drive through the
+// same tunnel tube (26 and 27 in Fløyfjellstunnelen), they get the same portal and fork points,
+// so the line map draws the shared stretch as one bundle and splits it where the tunnel does.
+function tunnelBreakpoints(plan) {
+  const byTunnel = new Map();
+  for (const { code, r } of plan) for (const t of r.tunnels || []) {
+    const samples = [];
+    for (const [d, x, y] of r._samples ||= sampleRoute(r, 20)) if (d >= t.d0 && d <= t.d1) samples.push({ d, x, y });
+    if (samples.length < 2) continue;
+    if (!byTunnel.has(t.name)) byTunnel.set(t.name, []);
+    byTunnel.get(t.name).push({ code, r, samples });
+  }
+  const out = new Map();
+  for (const [name, entries] of byTunnel) {
+    // Shared = close to another line's path through the same tunnel
+    const raw = [];
+    for (const e of entries) {
+      const others = entries.filter(o => o.code !== e.code);
+      const shared = e.samples.map(p => others.some(o => o.samples.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 70)));
+      const pts = [{ ...e.samples[0], portal: "in" }];
+      for (let i = 1; i < e.samples.length; i++) if (shared[i] !== shared[i - 1]) pts.push(e.samples[i]);
+      pts.push({ ...e.samples.at(-1), portal: "out" });
+      for (const p of pts) raw.push({ e, ...p });
+    }
+    // Cluster nearby points (one portal / one fork), shared between lines
+    const clusters = [];
+    for (const p of raw) {
+      let c = clusters.find(c => Math.hypot(c.x - p.x, c.y - p.y) < 200);
+      if (!c) { c = { x: p.x, y: p.y, n: 0, sx: 0, sy: 0, key: `tun:${name}:${clusters.length}` }; clusters.push(c); }
+      c.sx += p.x; c.sy += p.y; c.n++; c.x = c.sx / c.n; c.y = c.sy / c.n;
+      p.c = c;
+    }
+    for (const p of raw) {
+      if (!out.has(p.e.r)) out.set(p.e.r, []);
+      const list = out.get(p.e.r);
+      if (!list.some(x => x.key === p.c.key)) list.push({ d: p.d, key: p.c.key, name, x: p.c.x, y: p.c.y, portal: p.portal });
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => a.d - b.d);
+  return out;
+}
 function buildNetwork(codes) {
   const nodes = new Map(), lines = [];
   // Every variant that reaches stops the line's other variants don't becomes its own track
@@ -907,16 +950,32 @@ function buildNetwork(codes) {
     }
     return out;
   };
-  for (const code of codes) for (const r of patternsFor(code)) {
+  const plan = codes.flatMap(code => patternsFor(code).map(r => ({ code, r })));
+  const tunnelPoints = tunnelBreakpoints(plan);
+  for (const { code, r } of plan) {
     const seq = [], quayToSeq = [];
-    r.quays.forEach(q => {
-      const k = q.sp || "n:" + norm(q.name);
-      if (!nodes.has(k)) nodes.set(k, { key: k, name: q.spName || q.name, gx: 0, gy: 0, n: 0, lines: new Set() });
-      const nd = nodes.get(k), p = xy(q.pos);
-      nd.gx += p[0]; nd.gy += p[1]; nd.n++; nd.lines.add(code);
+    const addNode = (k, name, mx, my, virtual) => {
+      if (!nodes.has(k)) nodes.set(k, { key: k, name, gx: 0, gy: 0, n: 0, lines: new Set(), virtual });
+      const nd = nodes.get(k);
+      nd.gx += mx; nd.gy += my; nd.n++; nd.lines.add(code);
       if (!seq.length || seq.at(-1) !== k) seq.push(k);
+    };
+    // Tunnel portals and forks along this route, in order, slotted in between the stops. A stop
+    // right at a portal can land a few metres "inside" the tunnel: keep it outside.
+    const extra = (tunnelPoints.get(r) || []).map(e => ({ ...e }));
+    for (const e of extra) {
+      if (e.portal === "in") for (const q of r.quays) if (q.d > e.d && q.d - e.d < 300) e.d = Math.max(e.d, q.d + 0.01);
+      if (e.portal === "out") for (const q of r.quays) if (q.d < e.d && e.d - q.d < 300) e.d = Math.min(e.d, q.d - 0.01);
+    }
+    extra.sort((a, b) => a.d - b.d);
+    let ei = 0;
+    r.quays.forEach(q => {
+      while (ei < extra.length && extra[ei].d < q.d) { const e = extra[ei++]; addNode(e.key, e.name, e.x, e.y, true); }
+      const [mx, my] = xy(q.pos);
+      addNode(q.sp || "n:" + norm(q.name), q.spName || q.name, mx, my, false);
       quayToSeq.push(seq.length - 1);
     });
+    while (ei < extra.length) { const e = extra[ei++]; addNode(e.key, e.name, e.x, e.y, true); }
     if (seq.length > 1) lines.push({ code, route: r, seq, quayToSeq });
   }
   if (!lines.length) return null;
@@ -999,17 +1058,30 @@ function buildNetwork(codes) {
   const adj = new Map(keys.map(k => [k, []]));
   for (const c of chains) { const a = c.nodes[0], b = c.nodes.at(-1); if (a !== b) { adj.get(a).push([b, c]); adj.get(b).push([a, c]); } }
   const seen = new Set();
+  // Directions (0..7, steps of 45°) already taken at each junction: two stretches leaving the same
+  // junction in the same direction would be drawn on top of each other, so the later one turns
+  // 45° to the side that fits its real direction best.
+  const usedDir = new Map(keys.map(k => [k, new Set()]));
+  const dirIdx = a => ((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8;
   for (const root of [...keys].sort((x, y) => adj.get(y).length - adj.get(x).length)) {
     if (seen.has(root)) continue;
     seen.add(root); const queue = [root];
     while (queue.length) {
       const cur = queue.shift(), pc = P.get(cur);
-      for (const [other, c] of adj.get(cur)) {
+      // busiest stretches first, so they keep the straightest direction
+      for (const [other, c] of [...adj.get(cur)].sort((x, y) => y[1].lines.length - x[1].lines.length)) {
         if (seen.has(other)) continue;
         seen.add(other); queue.push(other);
         const po = P.get(other), v = sub(po, pc), ang = Math.atan2(v[1], v[0]);
-        const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
-        if (Math.abs(ang - snap) > 0.4) continue;
+        let idx = dirIdx(ang);
+        const taken = usedDir.get(cur);
+        if (taken.has(idx)) {
+          const step = Math.atan2(Math.sin(ang - idx * Math.PI / 4), Math.cos(ang - idx * Math.PI / 4)) >= 0 ? 1 : -1;
+          const alt = [idx + step, idx - step, idx + 2 * step, idx - 2 * step].map(i => ((i % 8) + 8) % 8).find(i => !taken.has(i));
+          if (alt != null) idx = alt;
+        } else if (Math.abs(ang - Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)) > 0.4) { taken.add(idx); usedDir.get(other).add((idx + 4) % 8); continue; }
+        taken.add(idx); usedDir.get(other).add((idx + 4) % 8);
+        const snap = idx * Math.PI / 4;
         const L = Math.max(Math.hypot(...v), c.len * 0.75);
         po[0] = pc[0] + Math.cos(snap) * L; po[1] = pc[1] + Math.sin(snap) * L;
       }
@@ -1082,30 +1154,33 @@ const dOf = pts => "M" + pts.map(p => p[0].toFixed(1) + " " + p[1].toFixed(1)).j
 function drawNetwork(n) {
   const svg = el("svg", { class: "netmap", role: "img", "aria-label": "Linjekart over valgte linjer" });
   const gLines = el("g", {}, svg), gTun = el("g", {}, svg), gStops = el("g", {}, svg), gLabels = el("g", {}, svg);
+  const tunLabels = new Map();
   el("g", { id: "buses" }, svg);
   for (const L of n.lines) {
     el("path", { d: dOf(L.path), fill: "none", style: `stroke:${colorFor(L.code)}`, "stroke-width": LINE_W, "stroke-linejoin": "round", "stroke-linecap": "round" }, gLines);
-    // Tunnel stretches: dashed overlay
-    const q = L.route.quays;
-    for (const t of L.route.tunnels || []) {
-      for (let i = 0; i < q.length - 1; i++) {
-        // Dash a stretch only if most of it is tunnel (rough portal positions spill over a little)
-        const gap = q[i + 1].d - q[i].d, overlap = Math.min(q[i + 1].d, t.d1) - Math.max(q[i].d, t.d0);
-        if (!(gap > 0 && overlap > gap * 0.5 && (overlap > (t.d1 - t.d0) * 0.25 || overlap > gap * 0.8))) continue;
-        const a = L.seqArc[L.quayToSeq[i]], b = L.seqArc[L.quayToSeq[i + 1]];
-        if (b - a < 1) continue;
-        el("path", { d: dOf(subPath(L.path, a, b)), class: "tun-dash", fill: "none", "stroke-width": 2.4, "stroke-dasharray": "5 5" }, gTun);
-        if (!gTun.querySelector(`[data-t="${t.name}"]`)) {
-          const m = pointAt(L.path, (a + b) / 2);
-          const lab = el("text", { x: m.p[0] + 12, y: m.p[1] + 4, class: "tun-label", "data-t": t.name }, gTun);
-          lab.textContent = t.name;
-        }
-      }
+    // Tunnel stretches: dashed between consecutive tunnel points (portals, forks) of one tunnel
+    for (let i = 0; i < L.seq.length - 1; i++) {
+      const A = n.nodes.get(L.seq[i]), B = n.nodes.get(L.seq[i + 1]);
+      if (!A.virtual || !B.virtual || A.name !== B.name) continue;
+      const a = L.seqArc[i], b = L.seqArc[i + 1];
+      if (b - a < 1) continue;
+      el("path", { d: dOf(subPath(L.path, a, b)), class: "tun-dash", fill: "none", "stroke-width": 2.4, "stroke-dasharray": "5 5" }, gTun);
+      // name it once, on its longest stretch (preferring stretches shared by several lines)
+      const shared = A.lines.size > 1 && B.lines.size > 1 ? 1 : 0, score = shared * 1e6 + (b - a);
+      const prev = tunLabels.get(A.name);
+      if (!prev || score > prev.score) tunLabels.set(A.name, { score, at: pointAt(L.path, (a + b) / 2) });
     }
+  }
+  for (const [name, { at }] of tunLabels) {
+    const lab = el("text", { x: at.p[0] + 12, y: at.p[1] + 4, class: "tun-label" }, gTun);
+    lab.textContent = name;
   }
   // Stops: a pill across all lines at shared stops, a small ring otherwise
   const pts = new Map();
-  for (const L of n.lines) L.seq.forEach((k, i) => { if (!pts.has(k)) pts.set(k, []); pts.get(k).push({ ...L.stopPts[i], code: L.code }); });
+  for (const L of n.lines) L.seq.forEach((k, i) => {
+    if (n.nodes.get(k).virtual) return;      // tunnel portals and forks are not stops
+    if (!pts.has(k)) pts.set(k, []); pts.get(k).push({ ...L.stopPts[i], code: L.code });
+  });
   const boxes = [];
   const order = [...pts.keys()].sort((a, b) => (n.nodes.get(b).lines.size - n.nodes.get(a).lines.size) || (n.terminals.has(b) - n.terminals.has(a)));
   for (const k of pts.keys()) {
