@@ -1464,6 +1464,20 @@ function setStatus(text, state) {
   document.getElementById("status").textContent = text;
   document.getElementById("dot").className = "dot " + (state || "");
 }
+// The feed can hold several entries for one bus, one per trip: typically the trip it just
+// finished (COMPLETED) next to the one it is on or about to start. Keep the one that applies now,
+// or a bus that has set off on a new trip can be taken for finished and hidden.
+const STATUS_RANK = { IN_PROGRESS: 0, AT_ORIGIN: 1, ASSIGNED: 2, OFF_ROUTE: 3, COMPLETED: 5, CANCELLED: 6 };
+function currentEntries(list) {
+  const best = new Map(), out = [];
+  for (const v of list) {
+    if (!v.vehicleId) { out.push(v); continue; }
+    const cur = best.get(v.vehicleId);
+    const rank = x => STATUS_RANK[x.vehicleStatus] ?? 4;
+    if (!cur || rank(v) < rank(cur) || (rank(v) === rank(cur) && Date.parse(v.lastUpdated) > Date.parse(cur.lastUpdated))) best.set(v.vehicleId, v);
+  }
+  return [...out, ...best.values()];
+}
 let inflight = false;
 async function poll() {
   if (inflight || document.hidden) return;
@@ -1481,7 +1495,7 @@ async function poll() {
       throw new Error(json.errors[0].message);
     }
     const now = Date.now(), fresh = new Set();
-    for (const v of json.data?.vehicles ?? []) {
+    for (const v of currentEntries(json.data?.vehicles ?? [])) {
       if (!v.location) continue;
       const key = keyOf(v); fresh.add(key);
       const pos = posOf(v), h = history.get(key);
