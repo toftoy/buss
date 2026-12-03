@@ -1069,7 +1069,7 @@ function gridRoute(chains, sp) {
   const axis = new Int8Array(N).fill(-1); // direction (mod 4) of a straight route through the cell, -1 = it bends here
   const wid = new Float32Array(N), owner = new Int32Array(N).fill(-1);
   const eUsed = new Uint8Array(N * 4);
-  const cellOf = new Map(), dirsAt = new Map();
+  const cellOf = new Map(), dirsAt = new Map(), crossCells = [];
   const S = N * 9, dist = new Float64Array(S), stamp = new Int32Array(S), prev = new Int32Array(S), glen = new Float32Array(S), origin = new Int32Array(S);
   let cur = 0;
   const eIdx = (c, d) => d < 4 ? c * 4 + d : (c + DX8[d] + DY8[d] * W) * 4 + (d - 4);
@@ -1196,7 +1196,7 @@ function gridRoute(chains, sp) {
       if (d === 7 && x + 1 < W) eUsed[(from + 1) * 4 + 1] = 1;
       if (i < cells.length - 1) {
         const cell = cells[i];
-        if (use[cell] === 1) use[cell] = 3;
+        if (use[cell] === 1) { use[cell] = 3; crossCells.push(cell); }
         else { use[cell] = 1; axis[cell] = dirs[i + 1] === d ? d & 3 : -1; wid[cell] = wc; owner[cell] = ci; }
       }
     }
@@ -1234,7 +1234,7 @@ function gridRoute(chains, sp) {
     out.push(pts.at(-1));
     c.path = out;
   }
-  return { cellOf, toPx };
+  return { cellOf, toPx, crossPts: crossCells.map(toPx) };
 }
 
 function segCross(p1, p2, q1, q2) {
@@ -1422,7 +1422,27 @@ function buildNetwork(codes) {
     c.frac = [0]; let acc = 0;
     for (const h of hops) { acc += h; c.frac.push(c.hopLen ? acc / c.hopLen : 1); }
   }
-  gridRoute(chains, sp);
+  const { crossPts } = gridRoute(chains, sp);
+  // A stop right where two routes cross would look like it served both: move it aside
+  if (crossPts.length) for (const c of chains) {
+    const tot = plen(c.path);
+    if (c.nodes.length < 3 || !tot) continue;
+    const arcs = []; let acc = 0;
+    for (let i = 1; i < c.path.length; i++) {
+      const a = c.path[i - 1], b = c.path[i], L = Math.hypot(...sub(b, a));
+      for (const p of crossPts) {
+        const t = L ? ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L : 0;
+        if (t >= 0 && t <= L && Math.hypot(p[0] - a[0] - (b[0] - a[0]) * t / L, p[1] - a[1] - (b[1] - a[1]) * t / L) < 1) arcs.push(acc + t);
+      }
+      acc += L;
+    }
+    for (let j = 1; j < c.nodes.length - 1 && arcs.length; j++) {
+      let t = c.frac[j] * tot;
+      for (const x of arcs) if (Math.abs(t - x) < 0.3 * GRID) t = x + (t >= x ? 0.3 : -0.3) * GRID;
+      t = Math.max(c.frac[j - 1] * tot + 2, Math.min(c.frac[j + 1] * tot - 2, t));
+      c.frac[j] = t / tot;
+    }
+  }
 
   // Geometry per chain and per line within it
   const edgeAt = new Map(), junction = new Set();
@@ -1751,7 +1771,8 @@ function updateLabelLevel(svg) {
   const K = LABEL_LEVELS.find(k => k >= want) || LABEL_LEVELS.at(-1);
   if (lab.K === K) return;
   placeLabels(svg, K);
-  for (const [k, r] of lab.groups) r.g.style.display = k === K ? "" : "none";
+  for (const [k, r] of lab.groups) if (k !== K) r.g.remove();     // only the shown level stays in the document
+  lab.gLabels.appendChild(lab.groups.get(K).g);
   lab.K = K;
   drawBuses(svg.querySelector("#buses"), Date.now());
 }
