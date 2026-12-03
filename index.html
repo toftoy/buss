@@ -943,7 +943,18 @@ function tunnelBreakpoints(plan) {
       const shared = e.samples.map(p => others.some(o => o.samples.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 150)));
       const pts = [{ ...e.samples[0], portal: "in" }];
       for (let i = 1; i < e.samples.length; i++) if (shared[i] !== shared[i - 1]) pts.push(e.samples[i]);
-      pts.push({ ...e.samples.at(-1), portal: "out" });
+      // Shape points at a quarter, half and three quarters through the tunnel: they anchor the
+      // tunnel to where it really runs, so the layout keeps it on the right side of the city
+      // centre (Fløyfjellstunnelen east of Bryggen/Torget), not just between its portals.
+      const len = e.samples.at(-1).d - e.samples[0].d;
+      if (len > 800) for (const f of [0.25, 0.5, 0.75]) {
+        const want = e.samples[0].d + len * f;
+        const sp = e.samples.reduce((a, b) => (Math.abs(b.d - want) < Math.abs(a.d - want) ? b : a));
+        pts.push({ ...sp, shape: true });
+      }
+      pts.sort((a, b) => a.d - b.d);
+      pts.push(pts.splice(pts.findIndex(p => p.portal === "out"), 1)[0]);
+      pts.unshift(pts.splice(pts.findIndex(p => p.portal === "in"), 1)[0]);
       for (const p of pts) raw.push({ e, ...p });
     }
     // Cluster nearby points (one portal / one fork), shared between lines and both directions.
@@ -957,7 +968,7 @@ function tunnelBreakpoints(plan) {
     for (const p of portals) p.end = Math.hypot(p.x - E1.x, p.y - E1.y) <= Math.hypot(p.x - E2.x, p.y - E2.y) ? 1 : 2;
     const clusters = [];
     for (const p of raw) {
-      const kind = p.portal ? "portal" + p.end : "fork", rad = p.portal ? 1200 : 350;
+      const kind = p.portal ? "portal" + p.end : p.shape ? "shape" : "fork", rad = p.portal ? 1200 : 350;
       let c = clusters.find(c => c.kind === kind && Math.hypot(c.x - p.x, c.y - p.y) < rad);
       if (!c) { c = { kind, x: p.x, y: p.y, n: 0, sx: 0, sy: 0, key: `tun:${name}:${clusters.length}` }; clusters.push(c); }
       c.sx += p.x; c.sy += p.y; c.n++; c.x = c.sx / c.n; c.y = c.sy / c.n;
