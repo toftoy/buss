@@ -941,6 +941,13 @@ function tunnelBreakpoints(plan) {
   for (const list of out.values()) list.sort((a, b) => a.d - b.d);
   return out;
 }
+// Stops that the line map shows as one stop area (one junction, one name). Add more groups here.
+const STOP_AREAS = [
+  { name: "Festplassen / Olav Kyrres gate", stops: ["Festplassen", "Olav Kyrres gate"] }   // either side of Byparken
+];
+const areaOf = q => { const n = norm(q.spName || q.name); return STOP_AREAS.find(a => a.stops.some(x => norm(x) === n)); };
+const stopKey = q => { const a = areaOf(q); return a ? "area:" + norm(a.name) : q.sp || "n:" + norm(q.name); };
+const stopName = q => areaOf(q)?.name || q.spName || q.name;
 function buildNetwork(codes) {
   const nodes = new Map(), lines = [];
   // Every variant that reaches stops the line's other variants don't becomes its own track
@@ -948,7 +955,7 @@ function buildNetwork(codes) {
   const patternsFor = code => {
     const out = [], covered = new Set();
     for (const p of regularPatterns(routes.get(code))) {
-      const keys = p.quays.map(q => q.sp || "n:" + norm(q.name));
+      const keys = p.quays.map(stopKey);
       if (out.length && keys.every(k => covered.has(k))) continue;
       keys.forEach(k => covered.add(k)); out.push(p);
     }
@@ -976,7 +983,7 @@ function buildNetwork(codes) {
     r.quays.forEach(q => {
       while (ei < extra.length && extra[ei].d < q.d) { const e = extra[ei++]; addNode(e.key, e.name, e.x, e.y, true); }
       const [mx, my] = xy(q.pos);
-      addNode(q.sp || "n:" + norm(q.name), q.spName || q.name, mx, my, false);
+      addNode(stopKey(q), stopName(q), mx, my, false);
       quayToSeq.push(seq.length - 1);
     });
     while (ei < extra.length) { const e = extra[ei++]; addNode(e.key, e.name, e.x, e.y, true); }

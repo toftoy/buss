@@ -16,7 +16,8 @@ No API key is needed.
   Planner API and are merged per stop place, so lines that share stops run side by side and split,
   meet and cross where they really do. Junctions start from their real positions and are pulled
   toward horizontal, vertical and 45° directions. Route variants that reach other stops get their own track.
-  Tunnel portals and the points where lines split inside a tunnel are invisible junctions, so lines
+  Stops listed in `STOP_AREAS` (index.html) are shown as one stop area, e.g. Festplassen and
+  Olav Kyrres gate on either side of Byparken. Tunnel portals and the points where lines split inside a tunnel are invisible junctions, so lines
   sharing a tunnel tube (26 and 27 in Fløyfjellstunnelen) run as one dashed bundle and split where
   the tunnel does; two stretches never leave a junction in the same direction. Drag to pan, scroll or pinch to zoom. Buses are
   placed between stops with an arrow showing their direction.
