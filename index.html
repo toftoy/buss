@@ -1516,6 +1516,17 @@ function polysOverlap(a, b) {
   }
   return true;
 }
+// Distance from a point to a convex polygon (0 inside)
+function polyDist(poly, p) {
+  let inside = true, best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+    best = Math.min(best, Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy));
+    if (dx * (p[1] - a[1]) - dy * (p[0] - a[0]) < 0) inside = false;
+  }
+  return inside ? 0 : best;
+}
 const segPoly = (a, b, hw) => {
   const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, ux = dx / L * hw, uy = dy / L * hw;
   return [[a[0] - ux - uy, a[1] - uy + ux], [b[0] + ux - uy, b[1] + uy + ux], [b[0] + ux + uy, b[1] + uy - ux], [a[0] - ux + uy, a[1] - uy - ux]];
@@ -1525,7 +1536,7 @@ class PolyIndex {
   constructor(cell = 48) { this.cell = cell; this.m = new Map(); }
   box(poly) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }
   *cells(b) { const c = this.cell; for (let y = Math.floor(b[1] / c); y <= Math.floor(b[3] / c); y++) for (let x = Math.floor(b[0] / c); x <= Math.floor(b[2] / c); x++) yield x + "," + y; }
-  add(poly, kind) { const it = { poly, kind, b: this.box(poly) }; for (const k of this.cells(it.b)) { if (!this.m.has(k)) this.m.set(k, []); this.m.get(k).push(it); } }
+  add(poly, kind) { const it = { poly, kind, b: this.box(poly) }; (this.items ||= []).push(it); for (const k of this.cells(it.b)) { if (!this.m.has(k)) this.m.set(k, []); this.m.get(k).push(it); } }
   hits(poly) {
     const b = this.box(poly), seen = new Set(), out = [];
     for (const k of this.cells(b)) for (const it of this.m.get(k) || []) {
@@ -1593,63 +1604,118 @@ function drawNetwork(n) {
     const hov = el("circle", { cx: (A[0] + B[0]) / 2, cy: (A[1] + B[1]) / 2, r: Math.max(8, best / 2 + 6), fill: "transparent" }, gStops);
     el("title", {}, hov).textContent = `${node.name} (linje ${[...node.lines].sort(byCode).join(", ")})`;
   }
-  // Labels: termini and interchanges first, then the rest; a label never covers a line, a stop
-  // or another label (only termini and interchanges are placed anyway if nothing is free).
+  // Labels are placed per zoom level (placeLabels): lines and stops are the obstacles
+  svg._lab = { n, base: idx.items || [], stops, tunStretches, important, gLabels, groups: new Map(), K: 0 };
+  n.labels = placeLabels(svg, 1).placed;
+  // Bounds for fitting
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const grow = p => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); };
+  for (const L of n.lines) L.path.forEach(grow);
+  svg._pathBounds = [x0, y0, x1, y1];
+  for (const l of n.labels) l.poly.forEach(grow);
+  svg._bounds = [x0 - 24, y0 - 24, x1 + 24, y1 + 24];
+  attachPanZoom(svg);
+  return svg;
+}
+
+// Labels for one zoom level. K scales the text: zoomed out, labels are drawn larger (so they stay
+// readable on screen) and fewer fit; zoomed in, every stop gets its name.
+const LABEL_LEVELS = [1, 1.4, 2, 2.8, 4, 5.6];
+function placeLabels(svg, K) {
+  const lab = svg._lab;
+  if (lab.groups.has(K)) return lab.groups.get(K);
+  const { n, stops, tunStretches, important } = lab;
+  const idx = new PolyIndex(48 * K);
+  for (const it of lab.base) idx.add(it.poly, it.kind);
+  const g = el("g", { class: "lbls" }, lab.gLabels);
+  const stopHash = { cell: 80, m: new Map(), *near(p, r) { const c = this.cell; for (let y = Math.floor((p[1] - r) / c); y <= Math.floor((p[1] + r) / c); y++) for (let x = Math.floor((p[0] - r) / c); x <= Math.floor((p[0] + r) / c); x++) yield* this.m.get(x + "," + y) || []; } };
+  for (const [key, st] of stops) { const p = [(st.A[0] + st.B[0]) / 2, (st.A[1] + st.B[1]) / 2], h = Math.floor(p[0] / 80) + "," + Math.floor(p[1] / 80); if (!stopHash.m.has(h)) stopHash.m.set(h, []); stopHash.m.get(h).push(key); }
+  // Termini and interchanges first, then the rest; a label never covers a line, a stop or another
+  // label (only termini and interchanges are placed anyway if nothing is free).
   const font = getComputedStyle(document.documentElement).getPropertyValue("--body") || "sans-serif";
   const D8 = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1]].map(([x, y]) => { const L = Math.hypot(x, y); return [x / L, y / L]; });
   const BASE = [0, 0.3, 0.6, 0.4, 0.1, 0.45, 0.65, 0.35];   // E, NE, N, NW, W, SW, S, SE
   const placed = [];
   const tryPlace = (k, text, cls, imp, s) => {
-    const fs = imp ? 12 : 11, w = textWidth(text, `${imp ? 700 : 500} ${fs}px ${font}`) + 2, h = fs + 2, asc = fs * 0.78;
+    const fs = (imp ? 12 : 11) * K, w = textWidth(text, `${imp ? 700 : 500} ${fs}px ${font}`) + 2 * K, h = fs + 2 * K, asc = fs * 0.78;
     const cands = [];
     const ldir = s.dir;
-    for (const gap of [4, 12]) D8.forEach((v, i) => {
+    for (const gap of [3 * K, 9 * K]) D8.forEach((v, i) => {
       // support point of the stop marker in direction v
       const sa = s.A[0] * v[0] + s.A[1] * v[1], sb = s.B[0] * v[0] + s.B[1] * v[1], P = sa >= sb ? s.A : s.B;
       const ax = P[0] + v[0] * (s.r + gap), ay = P[1] + v[1] * (s.r + gap);
       const sx = Math.round(v[0]), sy = Math.round(v[1]);
       const x0 = sx > 0 ? ax : sx < 0 ? ax - w : ax - w / 2, y0 = sy > 0 ? ay : sy < 0 ? ay - h : ay - h / 2;
-      const pen = BASE[i] + 1.2 * Math.abs(v[0] * ldir[0] + v[1] * ldir[1]) + (gap > 4 ? 1.5 : 0);
+      const pen = BASE[i] + 1.2 * Math.abs(v[0] * ldir[0] + v[1] * ldir[1]) + (gap > 3 * K ? 1.5 : 0);
       cands.push({ pen, poly: [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]], x: x0, y: y0 + asc + 1, rot: 0 });
     });
     // Along a horizontal stretch, a label at 45° fits between close stops
     if (Math.abs(ldir[1]) < 0.3) for (const sgn of [1, -1]) {
       const v = [sgn * Math.SQRT1_2, -sgn * Math.SQRT1_2], mid = [(s.A[0] + s.B[0]) / 2, (s.A[1] + s.B[1]) / 2];
       const half = Math.hypot(s.B[0] - s.A[0], s.B[1] - s.A[1]) / 2;
-      const ax = mid[0] + v[0] * (half + s.r + 3), ay = mid[1] + v[1] * (half + s.r + 3);
+      const ax = mid[0] + v[0] * (half + s.r + 3 * K), ay = mid[1] + v[1] * (half + s.r + 3 * K);
       const rotp = ([x, y]) => [ax + (x + y) * Math.SQRT1_2, ay + (y - x) * Math.SQRT1_2];   // rotate -45° about the anchor
       const xa = sgn > 0 ? 0 : -w;
       cands.push({ pen: 1.1 + (sgn < 0 ? 0.2 : 0), poly: [[xa, -h / 2], [xa + w, -h / 2], [xa + w, h / 2], [xa, h / 2]].map(rotp), x: ax + (sgn > 0 ? 0 : 0), y: ay, rot: -45, anchor: sgn > 0 ? "start" : "end", asc });
     }
+    // A label nearer to another stop than to its own would name the wrong stop
+    const own = [(s.A[0] + s.B[0]) / 2, (s.A[1] + s.B[1]) / 2];
+    for (const c of cands) {
+      const d0 = polyDist(c.poly, own), near = [];
+      for (const key of stopHash.near(own, d0 + 40 * K)) if (key !== k) near.push(key);
+      if (near.some(key => { const o = stops.get(key); return polyDist(c.poly, [(o.A[0] + o.B[0]) / 2, (o.A[1] + o.B[1]) / 2]) < d0 - 1; })) c.pen += 3;
+    }
     cands.sort((a, b) => a.pen - b.pen);
     let pick = cands.find(c => !idx.hits(c.poly).length);
     if (!pick && imp) {
+      // termini and interchanges: rather over a line than nameless (but never over another label;
+      // zoomed out, they wait until there is room)
       let bestN = Infinity;
-      for (const c of cands) { const hs = idx.hits(c.poly), v = hs.reduce((s, it) => s + (it.kind === "label" ? 10 : 1), 0) + c.pen * 0.1; if (v < bestN) { bestN = v; pick = c; } }
+      for (const c of cands) {
+        const hs = idx.hits(c.poly);
+        if (hs.some(it => it.kind === "label") || (K > 1 && hs.length)) continue;
+        const v = hs.length + c.pen * 0.1;
+        if (v < bestN) { bestN = v; pick = c; }
+      }
     }
     if (!pick) return false;
     idx.add(pick.poly, "label");
     let t;
+    const style = K === 1 ? null : `font-size:${fs.toFixed(1)}px;stroke-width:${(3 * K).toFixed(1)}px`;
     if (pick.rot) {
-      t = el("text", { x: pick.x.toFixed(1), y: (pick.y + pick.asc / 2 - 1).toFixed(1), "text-anchor": pick.anchor, transform: `rotate(-45 ${pick.x.toFixed(1)} ${pick.y.toFixed(1)})`, class: cls }, gLabels);
-    } else t = el("text", { x: pick.x.toFixed(1), y: pick.y.toFixed(1), class: cls }, gLabels);
+      t = el("text", { x: pick.x.toFixed(1), y: (pick.y + pick.asc / 2 - 1).toFixed(1), "text-anchor": pick.anchor, transform: `rotate(-45 ${pick.x.toFixed(1)} ${pick.y.toFixed(1)})`, class: cls, style }, g);
+    } else t = el("text", { x: pick.x.toFixed(1), y: pick.y.toFixed(1), class: cls, style }, g);
     t.textContent = text;
     placed.push({ key: k, poly: pick.poly, imp });
     return true;
   };
   const order = [...stops.keys()].sort((a, b) => (important(b) - important(a)) || (n.terminals.has(b) - n.terminals.has(a)) || (n.nodes.get(b).lines.size - n.nodes.get(a).lines.size) || (a < b ? -1 : 1));
   const firstMinor = order.findIndex(k => !important(k));
+  // Tunnel names run along the dashed stretch, beside the bundle
   const placeTunnelLabels = () => {
     for (const [name, list] of tunStretches) {
       list.sort((x, y) => y.score - x.score);
+      const w = textWidth(name, `italic 600 ${11 * K}px ${font}`) + 4 * K, h = 13 * K;
+      let pick = null;
       for (const { L, a, b } of list) {
-        let done = false;
-        for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        const half = (n.lines.filter(x => x.seq.some(k => n.nodes.get(k).name === name)).length > 1 ? 2 : 1) * LINE_SEP / 2 + LINE_W / 2;
+        for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) for (const side of [1, -1]) {
           const at = pointAt(L.path, a + (b - a) * f);
-          if (tryPlace("tun:" + name, name, "tun-label", false, { A: at.p, B: at.p, r: 10, dir: at.dir })) { done = true; break; }
+          let ang = Math.atan2(at.dir[1], at.dir[0]);
+          if (ang > Math.PI / 2 + 0.01) ang -= Math.PI; else if (ang <= -Math.PI / 2 + 0.01) ang += Math.PI;
+          const ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy * side, ny = ux * side, off = half + 4 * K + h / 2;
+          const cx = at.p[0] + nx * off, cy = at.p[1] + ny * off;
+          const poly = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map(([x, y]) => [cx + x * ux - y * uy, cy + x * uy + y * ux]);
+          if (!idx.hits(poly).length) { pick = { cx, cy, ang, poly }; break; }
         }
-        if (done) break;
+        if (pick) break;
       }
+      if (!pick) continue;
+      idx.add(pick.poly, "label");
+      const deg = (pick.ang * 180 / Math.PI).toFixed(1);
+      const t = el("text", { x: pick.cx.toFixed(1), y: (pick.cy + 4 * K).toFixed(1), "text-anchor": "middle", transform: `rotate(${deg} ${pick.cx.toFixed(1)} ${pick.cy.toFixed(1)})`, class: "tun-label", style: K === 1 ? null : `font-size:${(11 * K).toFixed(1)}px;stroke-width:${(3 * K).toFixed(1)}px` }, g);
+      t.textContent = name;
+      placed.push({ key: "tun:" + name, poly: pick.poly, imp: false });
     }
   };
   order.forEach((k, i) => {
@@ -1657,20 +1723,27 @@ function drawNetwork(n) {
     tryPlace(k, n.nodes.get(k).name, important(k) ? "lbl imp" : "lbl", important(k), stops.get(k));
   });
   if (firstMinor < 0) placeTunnelLabels();
-  n.labels = placed;
-  // Bounds for fitting
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  const grow = p => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); };
-  for (const L of n.lines) L.path.forEach(grow);
-  for (const l of placed) l.poly.forEach(grow);
-  svg._bounds = [x0 - 24, y0 - 24, x1 + 24, y1 + 24];
-  attachPanZoom(svg);
-  return svg;
+  const res = { g, placed };
+  lab.groups.set(K, res);
+  return res;
+}
+// Show the label level that suits the current zoom (about 9–13 px text on screen)
+function updateLabelLevel(svg) {
+  const lab = svg._lab;
+  if (!lab || !svg.clientWidth) return;
+  const want = 0.8 / (svg.clientWidth / vb.w);
+  const K = LABEL_LEVELS.find(k => k >= want) || LABEL_LEVELS.at(-1);
+  if (lab.K === K) return;
+  placeLabels(svg, K);
+  for (const [k, r] of lab.groups) r.g.style.display = k === K ? "" : "none";
+  lab.K = K;
+  drawBuses(svg.querySelector("#buses"), Date.now());
 }
 
 function drawBuses(g, now) {
   if (!g || !net) return;
   g.textContent = "";
+  const bs = Math.min(2.5, g.ownerSVGElement?._lab?.K || 1);     // zoomed out, buses are drawn larger
   for (const v of liveVehicles(now)) {
     if (!v.location) continue;
     const gs = tunnelGuess(v, now), trip = tripInfo(v, now);
@@ -1691,7 +1764,7 @@ function drawBuses(g, now) {
       const tun = gs && !gs.overdue;
       const stale = !gs && isStale(v, now);
       const mo = motionOf(v, now, gs);
-      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip.waiting ? "wait" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
+      const grp = el("g", { class: `nbus ${tun ? "tun" : ""} ${stale ? "stale" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip.waiting ? "wait" : ""}`, transform: `translate(${at.p[0].toFixed(1)} ${at.p[1].toFixed(1)})${bs > 1 ? ` scale(${bs})` : ""}`, style: `--c:${colorFor(L.code)}`, "data-key": keyOf(v), tabindex: 0, role: "button" }, g);
       el("path", { d: "M0 -15 L6 -6 L-6 -6 Z", class: "nb-arrow", transform: `rotate(${(ang + 90).toFixed(0)})` }, grp);
       el("circle", { r: 9, class: "nb-dot" }, grp);
       const tx = el("text", { class: "nb-txt", y: 3.6 }, grp); tx.textContent = L.code;
@@ -1700,15 +1773,25 @@ function drawBuses(g, now) {
   }
 }
 
-function applyVb(svg) { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+function applyVb(svg) { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); updateLabelLevel(svg); }
 function fitDiagram() {
   const host = document.getElementById("schematic"), svg = host.querySelector("svg");
   if (!svg || !host.clientWidth) return;
-  const [x0, y0, x1, y1] = svg._bounds, W = host.clientWidth, H = host.clientHeight;
-  let w = x1 - x0, h = y1 - y0;
-  if (w / h < W / H) w = h * W / H; else h = w * H / W;
-  vb.x = (x0 + x1) / 2 - w / 2; vb.y = (y0 + y1) / 2 - h / 2; vb.w = w; vb.h = h; vb.fitted = true;
-  applyVb(svg);
+  const W = host.clientWidth, H = host.clientHeight;
+  const fit = ([x0, y0, x1, y1]) => {
+    let w = x1 - x0, h = y1 - y0;
+    if (w / h < W / H) w = h * W / H; else h = w * H / W;
+    vb.x = (x0 + x1) / 2 - w / 2; vb.y = (y0 + y1) / 2 - h / 2; vb.w = w; vb.h = h; vb.fitted = true;
+    applyVb(svg);
+  };
+  fit(svg._bounds);
+  // zoomed out, labels are larger: make room for the ones at the edges and fit again
+  const lab = svg._lab?.groups.get(svg._lab.K);
+  if (lab) {
+    const b = svg._pathBounds.slice(), m = 12 * svg._lab.K;
+    for (const l of lab.placed) for (const [x, y] of l.poly) { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }
+    fit([b[0] - m, b[1] - m, b[2] + m, b[3] + m]);
+  }
 }
 function zoomAt(svg, cx, cy, factor) {
   const r = svg.getBoundingClientRect();
@@ -1718,9 +1801,9 @@ function zoomAt(svg, cx, cy, factor) {
   applyVb(svg);
 }
 function attachPanZoom(svg) {
-  const ptrs = new Map(); let moved = 0, pinch = null;
+  const ptrs = new Map(); let moved = 0, pinch = null, downBus = null;
   svg.addEventListener("wheel", e => { e.preventDefault(); zoomAt(svg, e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
-  svg.addEventListener("pointerdown", e => { svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = null; });
+  svg.addEventListener("pointerdown", e => { downBus = e.target.closest?.(".nbus"); svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = null; });
   svg.addEventListener("pointermove", e => {
     if (!ptrs.has(e.pointerId)) return;
     const prev = ptrs.get(e.pointerId), cur = [e.clientX, e.clientY], r = svg.getBoundingClientRect();
@@ -1735,7 +1818,9 @@ function attachPanZoom(svg) {
   });
   const up = e => {
     ptrs.delete(e.pointerId); pinch = null;
-    if (moved < 6) { const b = e.target.closest?.(".nbus"); if (b) openBus(b.dataset.key); }
+    // with pointer capture the pointerup goes to the svg, so use the bus under the pointerdown
+    if (moved < 6 && downBus) openBus(downBus.dataset.key);
+    downBus = null;
   };
   svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", e => { ptrs.delete(e.pointerId); pinch = null; });
   svg.addEventListener("keydown", e => { const b = e.target.closest?.(".nbus"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openBus(b.dataset.key); } });
