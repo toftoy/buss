@@ -847,11 +847,22 @@ function renderMap(now) {
 }
 
 // ---------- Network map (metro style) ----------
-// Lines that share stops are drawn side by side; stops are merged per stop place, so lines meet,
-// split and cross where they really do. Junctions are laid out from geography, then pulled
-// toward horizontal, vertical and 45° directions.
-const GAP = 34;                 // px between neighbouring stops
-const LINE_W = 6, LINE_SEP = 7.5;
+// Built the way automatic metro-map layouts are (LOOM; Bast, Brosi & Storandt, "Metro Maps on
+// Octilinear Grid Graphs", 2020):
+// 1. Stops are merged per stop place (and STOP_AREAS). Runs of stops between junctions that carry
+//    the same lines become chains.
+// 2. A stress layout, started from geography, places every stop so that an ordinary hop is about
+//    one grid cell long: north stays up and branches point the right way, but the dense city
+//    centre gets room.
+// 3. Junctions are snapped to an octilinear grid and each chain is routed on the grid with A*
+//    (costs for bends, for straying from the stress layout and for moving a junction). A grid edge
+//    or node used by one chain can't be used by another, so lines never run on top of each other
+//    unless they share stops, and only cross at right angles where they have to. Busiest chains go
+//    first. Stops inside a chain are spread along its route.
+// 4. Within each chain the lines are ordered to avoid crossings at junctions, then drawn side by
+//    side.
+const GRID = 40;                // px per grid cell (an ordinary hop between stops is about one cell)
+const LINE_W = 6, LINE_SEP = 7.5, HOP_PER_LINE = 0.15, GEO_MIX = 0;
 let net = null, netKey = "";
 const vb = { x: 0, y: 0, w: 1000, h: 1000, fitted: false };
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -890,14 +901,24 @@ function offsetPath(pts, o) {
     return [p[0] + m[0] * s, p[1] + m[1] * s];
   });
 }
-// Octilinear route between two junctions: straight, then 45°, then straight.
-function elbow(A, B) {
-  const dx = B[0] - A[0], dy = B[1] - A[1], ax = Math.abs(dx), ay = Math.abs(dy), mx = Math.max(ax, ay), mn = Math.min(ax, ay);
-  if (mx < 1 || mn < 0.06 * mx || Math.abs(ax - ay) < 0.06 * mx) return [A, B];
-  const sx = Math.sign(dx), sy = Math.sign(dy), half = (mx - mn) / 2;
-  const st = ax > ay ? [sx * half, 0] : [0, sy * half];
-  const P1 = [A[0] + st[0], A[1] + st[1]], P2 = [P1[0] + sx * mn, P1[1] + sy * mn];
-  return [A, P1, P2, B];
+// Binary min-heap of (priority, value)
+class MinHeap {
+  constructor() { this.k = []; this.v = []; }
+  get size() { return this.k.length; }
+  push(k, v) {
+    const K = this.k, V = this.v; let i = K.length; K.push(k); V.push(v);
+    while (i > 0) { const p = (i - 1) >> 1; if (K[p] <= k) break; K[i] = K[p]; V[i] = V[p]; i = p; }
+    K[i] = k; V[i] = v;
+  }
+  pop() {
+    const K = this.k, V = this.v, top = V[0], lk = K.pop(), lv = V.pop(), n = K.length;
+    if (n) {
+      let i = 0;
+      for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && K[c + 1] < K[c]) c++; if (K[c] >= lk) break; K[i] = K[c]; V[i] = V[c]; i = c; }
+      K[i] = lk; V[i] = lv;
+    }
+    return top;
+  }
 }
 
 // Points where routes enter, leave or split inside a tunnel. Where two lines drive through the
@@ -927,7 +948,7 @@ function tunnelBreakpoints(plan) {
     // Cluster nearby points (one portal / one fork), shared between lines
     const clusters = [];
     for (const p of raw) {
-      let c = clusters.find(c => Math.hypot(c.x - p.x, c.y - p.y) < 200);
+      let c = clusters.find(c => Math.hypot(c.x - p.x, c.y - p.y) < 350);   // the two tubes' portals can be a few hundred metres apart
       if (!c) { c = { x: p.x, y: p.y, n: 0, sx: 0, sy: 0, key: `tun:${name}:${clusters.length}` }; clusters.push(c); }
       c.sx += p.x; c.sy += p.y; c.n++; c.x = c.sx / c.n; c.y = c.sy / c.n;
       p.c = c;
@@ -948,6 +969,352 @@ const STOP_AREAS = [
 const areaOf = q => { const n = norm(q.spName || q.name); return STOP_AREAS.find(a => a.stops.some(x => norm(x) === n)); };
 const stopKey = q => { const a = areaOf(q); return a ? "area:" + norm(a.name) : q.sp || "n:" + norm(q.name); };
 const stopName = q => areaOf(q)?.name || q.spName || q.name;
+
+// Chains: runs of stops between junctions (stops where lines meet, split or end) with one set of
+// lines. A chain that would loop back to its own start is split in the middle.
+function buildChains(nodes, lines) {
+  const edges = new Map(), nbrs = new Map(), terminals = new Set();
+  for (const L of lines) {
+    terminals.add(L.seq[0]); terminals.add(L.seq.at(-1));
+    for (let i = 0; i < L.seq.length - 1; i++) {
+      const a = L.seq[i], b = L.seq[i + 1], k = ek(a, b);
+      if (!edges.has(k)) edges.set(k, { a, b, lines: new Set() });
+      edges.get(k).lines.add(L.code);
+      for (const [x, y] of [[a, b], [b, a]]) { if (!nbrs.has(x)) nbrs.set(x, new Set()); nbrs.get(x).add(y); }
+    }
+  }
+  const lineSetKey = e => [...e.lines].sort(byCode).join();
+  const forced = new Set();
+  const isKey = k => {
+    const nb = nbrs.get(k);
+    if (!nb || nb.size !== 2 || terminals.has(k) || forced.has(k)) return true;
+    const [x, y] = [...nb];
+    return lineSetKey(edges.get(ek(k, x))) !== lineSetKey(edges.get(ek(k, y)));
+  };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const chains = [], used = new Set();
+    const walk = start => {
+      for (const nb of [...(nbrs.get(start) || [])].sort()) {
+        if (used.has(ek(start, nb))) continue;
+        const path = [start]; let prev = start, cur = nb, guard = 0;
+        used.add(ek(start, nb));
+        while (!isKey(cur) && guard++ < nodes.size + 2) {
+          path.push(cur);
+          const next = [...nbrs.get(cur)].find(x => x !== prev);
+          if (next == null || used.has(ek(cur, next))) break;
+          used.add(ek(cur, next)); prev = cur; cur = next;
+        }
+        path.push(cur);
+        chains.push({ nodes: path, lines: [...edges.get(ek(path[0], path[1])).lines].sort(byCode) });
+      }
+    };
+    for (const k of [...nodes.keys()].sort()) if (isKey(k)) walk(k);
+    for (const [k, e] of edges) if (!used.has(k)) { forced.add(e.a); walk(e.a); }   // loops without junctions
+    const loops = chains.filter(c => c.nodes[0] === c.nodes.at(-1) && c.nodes.length > 2);
+    if (!loops.length || attempt === 3) return { edges, nbrs, terminals, chains };
+    for (const c of loops) forced.add(c.nodes[Math.floor(c.nodes.length / 2)]);
+  }
+}
+
+// Stress layout (stress majorization, one node at a time). d = shortest-path length in hops (long
+// hops count more); unconnected parts keep their geographic distance with a weak weight.
+function stressLayout(keys, adj, geoPos, iters) {
+  const n = keys.length, id = new Map(keys.map((k, i) => [k, i]));
+  const A = keys.map(k => (adj.get(k) || []).map(([o, w]) => [id.get(o), w]));
+  const D = new Float64Array(n * n).fill(Infinity), Wt = new Float64Array(n * n);
+  const h = new MinHeap();
+  for (let s = 0; s < n; s++) {
+    const row = s * n; D[row + s] = 0; h.push(0, s);
+    while (h.size) {
+      const d0 = h.k[0], u = h.pop();
+      if (d0 > D[row + u]) continue;
+      for (const [v, w] of A[u]) if (d0 + w < D[row + v]) { D[row + v] = d0 + w; h.push(d0 + w, v); }
+    }
+  }
+  const X = new Float64Array(n), Y = new Float64Array(n);
+  keys.forEach((k, i) => { const g = geoPos.get(k); X[i] = g[0]; Y[i] = g[1]; });
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (i === j) continue;
+    const k = i * n + j;
+    const g = Math.hypot(X[i] - X[j], Y[i] - Y[j]);
+    if (D[k] === Infinity) { D[k] = Math.max(1, g); Wt[k] = 0.3 / (D[k] * D[k]); }
+    else { D[k] = Math.max(Math.min(1, D[k]), GEO_MIX * g + (1 - GEO_MIX) * D[k]); Wt[k] = 1 / (D[k] * D[k]); }
+  }
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < n; i++) {
+      let sx = 0, sy = 0, sw = 0; const row = i * n, xi = X[i], yi = Y[i];
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        const w = Wt[row + j], d = D[row + j];
+        let dx = xi - X[j], dy = yi - Y[j], L = Math.sqrt(dx * dx + dy * dy);
+        if (L < 1e-6) { dx = 1e-3 * (i - j); dy = 1e-3; L = Math.hypot(dx, dy); }
+        sx += w * (X[j] + d * dx / L); sy += w * (Y[j] + d * dy / L); sw += w;
+      }
+      X[i] = sx / sw; Y[i] = sy / sw;
+    }
+  }
+  return new Map(keys.map((k, i) => [k, [X[i], Y[i]]]));
+}
+
+// Route every chain on an octilinear grid (cells are GRID px). sp: stress position per stop, in cells.
+const DX8 = [1, 1, 0, -1, -1, -1, 0, 1], DY8 = [0, 1, 1, 1, 0, -1, -1, -1];
+const OCTI = { step: 1, bend: [0, 1, 3, 7], stBend: [0, 2, 4, 9], dir: 0.9, move: 1.2, geo: 0.35, cross: 6, short: 1.5, clear: 2.5, radius: 2.6 };
+function gridRoute(chains, sp) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of sp.values()) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  const M = 8, gx0 = Math.floor(x0) - M, gy0 = Math.floor(y0) - M;
+  const W = Math.ceil(x1) - gx0 + M + 1, H = Math.ceil(y1) - gy0 + M + 1, N = W * H;
+  const P = new Map([...sp].map(([k, [x, y]]) => [k, [x - gx0, y - gy0]]));   // grid coordinates
+  const use = new Uint8Array(N);          // 0 free, 1 route passes, 2 junction, 3 two routes cross here
+  const axis = new Int8Array(N).fill(-1); // direction (mod 4) of a straight route through the cell, -1 = it bends here
+  const wid = new Float32Array(N), owner = new Int32Array(N).fill(-1);
+  const eUsed = new Uint8Array(N * 4);
+  const cellOf = new Map(), dirsAt = new Map();
+  const S = N * 9, dist = new Float64Array(S), stamp = new Int32Array(S), prev = new Int32Array(S), glen = new Float32Array(S), origin = new Int32Array(S);
+  let cur = 0;
+  const eIdx = (c, d) => d < 4 ? c * 4 + d : (c + DX8[d] + DY8[d] * W) * 4 + (d - 4);
+  const lineSets = chains.map(c => new Set(c.lines));
+  const shared = (i, j) => { let n = 0; for (const l of chains[i].lines) if (lineSets[j].has(l)) n++; return n; };
+  const angSteps = (d, v) => { const L = Math.hypot(v[0], v[1]); if (L < 1e-6) return 0; const a = Math.atan2(v[1], v[0]) - Math.atan2(DY8[d], DX8[d]); return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) / (Math.PI / 4); };
+  // Cost of a chain leaving junction k in direction d: away from where the stress layout points,
+  // and lines bending as they pass through the junction into chains already routed there
+  const portCost = (k, d, ci, ideal) => {
+    let c = OCTI.dir * angSteps(d, ideal);
+    for (const o of dirsAt.get(k) || []) {
+      const t = Math.abs(d - o.d), diff = Math.min(t, 8 - t), turn = 4 - diff, s = shared(ci, o.ci);
+      if (!diff) c += 100;                 // that port is taken
+      else if (s) c += OCTI.stBend[turn] * (1 + 0.25 * (s - 1));
+      else if (diff === 1) c += 0.6;
+    }
+    return c;
+  };
+  const route = (ci, level) => {
+    const c = chains[ci], A = c.nodes[0], B = c.nodes.at(-1), poly = c.nodes.map(k => P.get(k));
+    const pa = P.get(A), pb = P.get(B), R = level ? OCTI.radius + 1.5 : OCTI.radius;
+    const along = (pts, t) => pointAt(pts, Math.min(t, plen(pts))).p;
+    const idealA = sub(along(poly, 1.5), pa), idealB = sub(along([...poly].reverse(), 1.5), pb);
+    const cands = (p, k) => {
+      if (cellOf.has(k)) return [[cellOf.get(k), 0]];
+      const out = [];
+      for (let y = Math.floor(p[1] - R); y <= Math.ceil(p[1] + R); y++) for (let x = Math.floor(p[0] - R); x <= Math.ceil(p[0] + R); x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const d = Math.hypot(x - p[0], y - p[1]);
+        if (d <= R && !use[y * W + x]) out.push([y * W + x, OCTI.move * d]);
+      }
+      return out;
+    };
+    const src = cands(pa, A), tgt = new Map(cands(pb, B));
+    if (!src.length || !tgt.size) return null;
+    // search window around the stress polyline and both ends
+    let wx0 = Infinity, wy0 = Infinity, wx1 = -Infinity, wy1 = -Infinity;
+    const grow = (x, y) => { wx0 = Math.min(wx0, x); wy0 = Math.min(wy0, y); wx1 = Math.max(wx1, x); wy1 = Math.max(wy1, y); };
+    poly.forEach(p => grow(p[0], p[1]));
+    for (const [cell] of src) grow(cell % W, (cell / W) | 0);
+    for (const cell of tgt.keys()) grow(cell % W, (cell / W) | 0);
+    const m = level ? 14 : 5;
+    wx0 = Math.max(0, Math.floor(wx0) - m); wy0 = Math.max(0, Math.floor(wy0) - m); wx1 = Math.min(W - 1, Math.ceil(wx1) + m); wy1 = Math.min(H - 1, Math.ceil(wy1) + m);
+    const ww = wx1 - wx0 + 1, gd = new Float32Array(ww * (wy1 - wy0 + 1));
+    for (let y = wy0; y <= wy1; y++) for (let x = wx0; x <= wx1; x++) {
+      let best = Infinity;
+      for (let i = 1; i < poly.length; i++) {
+        const [ax, ay] = poly[i - 1], [bx, by] = poly[i], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+        const t = L2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)) : 0;
+        best = Math.min(best, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+      }
+      if (poly.length < 2) best = Math.hypot(x - poly[0][0], y - poly[0][1]);
+      gd[(y - wy0) * ww + (x - wx0)] = best;
+    }
+    const need = 0.8 * c.hopLen, wc = c.lines.length * LINE_SEP / GRID;
+    const [bx, by] = cellOf.has(B) ? [cellOf.get(B) % W, (cellOf.get(B) / W) | 0] : pb, hr = cellOf.has(B) ? 0 : R;
+    const hfun = cell => { const dx = Math.abs(cell % W - bx), dy = Math.abs(((cell / W) | 0) - by); return Math.max(0, Math.max(dx, dy) + 0.414 * Math.min(dx, dy) - hr) * OCTI.step; };
+    const startC = [0, 1, 2, 3, 4, 5, 6, 7].map(d => portCost(A, d, ci, idealA));
+    const endC = [0, 1, 2, 3, 4, 5, 6, 7].map(d => portCost(B, (d + 4) % 8, ci, idealB));
+    cur++;
+    const heap = new MinHeap();
+    for (const [cell, cost] of src) { const s = cell * 9 + 8; stamp[s] = cur; dist[s] = cost; prev[s] = -1; glen[s] = 0; origin[s] = cell; heap.push(cost + hfun(cell), s); }
+    let best = -1, bestCost = Infinity;
+    while (heap.size) {
+      const f = heap.k[0], s = heap.pop();
+      if (f >= bestCost) break;
+      const g = dist[s], cell = (s / 9) | 0, d = s % 9;
+      if (f > g + hfun(cell) + 1e-9) continue;
+      const x = cell % W, y = (cell / W) | 0;
+      const through = d !== 8 && use[cell] === 1;      // crossing another route: keep straight
+      for (let nd = 0; nd < 8; nd++) {
+        let turn = 0;
+        if (d !== 8) { const t = Math.abs(nd - d); turn = Math.min(t, 8 - t); if (turn === 4 || (through && turn)) continue; }
+        const nx = x + DX8[nd], ny = y + DY8[nd];
+        if (nx < wx0 || nx > wx1 || ny < wy0 || ny > wy1) continue;
+        const nc = ny * W + nx, stepL = nd & 1 ? 1.414 : 1;
+        let cost = g + stepL * OCTI.step + (d === 8 ? startC[nd] : OCTI.bend[turn]);
+        if (eUsed[eIdx(cell, nd)]) { if (level < 2) continue; cost += 40; }
+        const isT = tgt.has(nc);
+        if (isT) {
+          if (origin[s] === nc) continue;
+          cost += tgt.get(nc) + endC[nd] + OCTI.short * Math.max(0, need - glen[s] - stepL);
+        } else {
+          const u = use[nc];
+          if (u === 2 || u === 3) { if (level < 2) continue; cost += 50; }
+          else if (u === 1) {
+            if (axis[nc] < 0 || axis[nc] === (nd & 3)) { if (level < 2) continue; cost += 40; }
+            else cost += OCTI.cross + ((axis[nc] & 1) !== (nd & 1) ? 3 : 0);    // 45° crossings cost more
+          }
+          cost += OCTI.geo * Math.max(0, gd[(ny - wy0) * ww + (nx - wx0)] - 1);
+          for (let q = 0; q < 8; q += 2) {    // keep wide bundles apart
+            const mx = nx + DX8[q], my = ny + DY8[q];
+            if (mx < 0 || my < 0 || mx >= W || my >= H) continue;
+            const mc = my * W + mx;
+            if ((use[mc] === 1 || use[mc] === 3) && owner[mc] !== ci) { const over = (wc + wid[mc]) / 2 + 0.3 - 1; if (over > 0) cost += OCTI.clear * over; }
+          }
+        }
+        if (!(cost < Infinity)) continue;
+        const ns = nc * 9 + nd;
+        if (stamp[ns] === cur && dist[ns] <= cost) continue;
+        stamp[ns] = cur; dist[ns] = cost; prev[ns] = s; origin[ns] = origin[s]; glen[ns] = glen[s] + stepL;
+        if (isT) { if (cost < bestCost) { bestCost = cost; best = ns; } continue; }
+        heap.push(cost + hfun(nc), ns);
+      }
+    }
+    if (best < 0) return null;
+    const cells = [], dirs = [];
+    for (let s = best; s >= 0; s = prev[s]) { cells.push((s / 9) | 0); dirs.push(s % 9); }
+    cells.reverse(); dirs.reverse();
+    return { cells, dirs };
+  };
+  const commit = (ci, cells, dirs) => {
+    const c = chains[ci], A = c.nodes[0], B = c.nodes.at(-1);
+    for (const [k, cell] of [[A, cells[0]], [B, cells.at(-1)]]) { cellOf.set(k, cell); use[cell] = 2; if (!dirsAt.has(k)) dirsAt.set(k, []); }
+    if (dirs.length > 1) { dirsAt.get(A).push({ d: dirs[1], ci }); dirsAt.get(B).push({ d: (dirs.at(-1) + 4) % 8, ci }); }
+    const wc = c.lines.length * LINE_SEP / GRID;
+    for (let i = 1; i < cells.length; i++) {
+      const d = dirs[i], from = cells[i - 1];
+      eUsed[eIdx(from, d)] = 1;
+      const x = from % W;
+      if (d === 1 && x + 1 < W) eUsed[(from + 1) * 4 + 3] = 1;      // block the crossing diagonal
+      if (d === 5 && x - 1 >= 0) eUsed[(from - 1) * 4 + 3] = 1;
+      if (d === 3 && x - 1 >= 0) eUsed[(from - 1) * 4 + 1] = 1;
+      if (d === 7 && x + 1 < W) eUsed[(from + 1) * 4 + 1] = 1;
+      if (i < cells.length - 1) {
+        const cell = cells[i];
+        if (use[cell] === 1) use[cell] = 3;
+        else { use[cell] = 1; axis[cell] = dirs[i + 1] === d ? d & 3 : -1; wid[cell] = wc; owner[cell] = ci; }
+      }
+    }
+  };
+  // Order: busiest chains first, growing out from what is already placed
+  const done = new Array(chains.length).fill(false);
+  for (let n = 0; n < chains.length; n++) {
+    let bi = -1, bs = -Infinity;
+    chains.forEach((c, i) => {
+      if (done[i]) return;
+      // chains between two junctions already placed come first, while there is room between them
+      const placed = cellOf.has(c.nodes[0]) + cellOf.has(c.nodes.at(-1));
+      const s = placed * 1e6 + c.lines.length * 1000 + c.hopLen;
+      if (s > bs) { bs = s; bi = i; }
+    });
+    done[bi] = true;
+    const r = route(bi, 0) || route(bi, 1) || route(bi, 2);
+    if (r) { commit(bi, r.cells, r.dirs); chains[bi].grid = r.cells; continue; }
+    // nothing worked: straight line between the nearest free cells
+    const c = chains[bi], ends = [c.nodes[0], c.nodes.at(-1)].map(k => {
+      if (cellOf.has(k)) return cellOf.get(k);
+      const p = P.get(k); let bc = Math.round(p[1]) * W + Math.round(p[0]);
+      for (let r = 0; r < 6 && use[bc]; r++) for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) { const q = (Math.round(p[1]) + y) * W + Math.round(p[0]) + x; if (q >= 0 && q < N && !use[q]) { bc = q; y = x = r + 1; } }
+      cellOf.set(k, bc); use[bc] = 2; return bc;
+    });
+    chains[bi].grid = ends;
+  }
+  const toPx = cell => [(cell % W + gx0) * GRID, (((cell / W) | 0) + gy0) * GRID];
+  for (const c of chains) {
+    const pts = c.grid.map(toPx), out = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) {    // keep corners only
+      const a = out.at(-1), b = pts[i], d = pts[i + 1];
+      if (Math.abs((b[0] - a[0]) * (d[1] - b[1]) - (b[1] - a[1]) * (d[0] - b[0])) > 1e-6) out.push(b);
+    }
+    out.push(pts.at(-1));
+    c.path = out;
+  }
+  return { cellOf, toPx };
+}
+
+function segCross(p1, p2, q1, q2) {
+  const o = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const d1 = o(q1, q2, p1), d2 = o(q1, q2, p2), d3 = o(p1, p2, q1), d4 = o(p1, p2, q2);
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+// Order the lines within each chain so that as few as possible cross at junctions
+function orderLines(chains, lines, edgeAt, isJunction) {
+  const passes = new Map();      // junction -> [{ code, a: [chain, atEnd], b: [chain, atEnd] }]
+  for (const L of lines) for (let i = 1; i < L.seq.length - 1; i++) {
+    const J = L.seq[i];
+    if (!isJunction(J)) continue;
+    const ein = edgeAt.get(L.seq[i - 1] + ">" + J), eout = edgeAt.get(J + ">" + L.seq[i + 1]);
+    if (!ein || !eout || ein.c === eout.c) continue;
+    if (!passes.has(J)) passes.set(J, []);
+    const list = passes.get(J), a = [ein.c, !ein.rev], b = [eout.c, eout.rev];
+    if (!list.some(p => p.code === L.code && p.a[0] === a[0] && p.b[0] === b[0])) list.push({ code: L.code, a, b });
+  }
+  const port = ([c, atEnd], code) => {
+    const p = atEnd ? c.path.at(-1) : c.path[0], q = atEnd ? c.path.at(-2) : c.path[1];
+    const dx = atEnd ? p[0] - q[0] : q[0] - p[0], dy = atEnd ? p[1] - q[1] : q[1] - p[1], L = Math.hypot(dx, dy) || 1;
+    const o = (c.lines.indexOf(code) - (c.lines.length - 1) / 2) * LINE_SEP;
+    return [p[0] - dy / L * o, p[1] + dx / L * o];
+  };
+  const costAt = J => {
+    const list = passes.get(J); if (!list) return 0;
+    const segs = list.map(p => [port(p.a, p.code), port(p.b, p.code)]);
+    let n = 0;
+    for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) if (segCross(segs[i][0], segs[i][1], segs[j][0], segs[j][1])) n++;
+    return n;
+  };
+  const perms = a => a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map(p => [x, ...p]));
+  // Runs: chains along which two lines travel together (through junctions). Swapping the pair
+  // along the whole run moves a crossing to where it can be avoided.
+  const runs = new Map();
+  const link = (pair, c1, c2) => {
+    if (!runs.has(pair)) runs.set(pair, new Map());
+    const uf = runs.get(pair), find = c => { while (uf.get(c) !== c) c = uf.get(c); return c; };
+    for (const c of [c1, c2]) if (!uf.has(c)) uf.set(c, c);
+    uf.set(find(c1), find(c2));
+  };
+  for (const list of passes.values()) for (const p of list) for (const q of list)
+    if (p.code < q.code && p.a[0] === q.a[0] && p.b[0] === q.b[0]) link(p.code + "|" + q.code, p.a[0], p.b[0]);
+  const runList = [];
+  for (const [pair, uf] of runs) {
+    const groups = new Map(), find = c => { while (uf.get(c) !== c) c = uf.get(c); return c; };
+    for (const c of uf.keys()) { const r = find(c); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); }
+    for (const g of groups.values()) if (g.length > 1) runList.push({ pair: pair.split("|"), chains: g });
+  }
+  for (let round = 0; round < 8; round++) {
+    let changed = false;
+    for (const { pair: [a, b], chains: cs } of runList) {
+      const ends = [...new Set(cs.flatMap(c => [c.nodes[0], c.nodes.at(-1)]))];
+      const cost = () => ends.reduce((s, J) => s + costAt(J), 0);
+      const swap = () => cs.forEach(c => { const o = c.lines.slice(), i = o.indexOf(a), j = o.indexOf(b); [o[i], o[j]] = [o[j], o[i]]; c.lines = o; });
+      const before = cost(); if (!before) continue;
+      swap();
+      if (cost() < before - 1e-9) changed = true; else swap();
+    }
+    for (const c of chains) {
+      if (c.lines.length < 2) continue;
+      const ends = [...new Set([c.nodes[0], c.nodes.at(-1)])];
+      const cost = () => ends.reduce((s, J) => s + costAt(J), 0);
+      const orig = c.lines;
+      let best = cost(), bestOrder = orig;
+      if (!best) continue;
+      const options = orig.length <= 5 ? perms(orig)
+        : orig.slice(1).map((_, i) => { const o = orig.slice(); [o[i], o[i + 1]] = [o[i + 1], o[i]]; return o; });
+      for (const o of options) {
+        c.lines = o; const v = cost();
+        if (v < best - 1e-9) { best = v; bestOrder = o; }
+      }
+      c.lines = bestOrder;
+      if (bestOrder !== orig) changed = true;
+    }
+    if (!changed) break;
+  }
+}
+
 function buildNetwork(codes) {
   const nodes = new Map(), lines = [];
   // Every variant that reaches stops the line's other variants don't becomes its own track
@@ -990,125 +1357,94 @@ function buildNetwork(codes) {
     if (seq.length > 1) lines.push({ code, route: r, seq, quayToSeq });
   }
   if (!lines.length) return null;
-  const edges = new Map(), nbrs = new Map(), terminals = new Set();
+  // Where variants of one line take slightly different ways between two stops (one-way streets:
+  // Bontelabo–Bradbenken–Torget one way, Torget–Bryggen–Bontelabo the other; or a stop served in
+  // one direction only), the line is drawn as one track through all those stops, and each variant
+  // just passes the stops it doesn't serve. Otherwise every one-way pair becomes a tiny loop.
+  const geoOf = k => { const n = nodes.get(k); return [n.gx / n.n, n.gy / n.n]; };
+  const lenOf = ks => ks.slice(1).reduce((acc, x, t) => acc + Math.hypot(...sub(geoOf(ks[t]), geoOf(x))), 0);
+  const orig = new Map(lines.map(L => [L, L.seq.slice()]));
   for (const L of lines) {
-    terminals.add(L.seq[0]); terminals.add(L.seq.at(-1));
-    for (let i = 0; i < L.seq.length - 1; i++) {
-      const a = L.seq[i], b = L.seq[i + 1], k = ek(a, b);
-      if (!edges.has(k)) edges.set(k, { a, b, lines: new Set() });
-      edges.get(k).lines.add(L.code);
-      for (const [x, y] of [[a, b], [b, a]]) { if (!nbrs.has(x)) nbrs.set(x, new Set()); nbrs.get(x).add(y); }
-    }
-  }
-  const lineSetKey = e => [...e.lines].sort(byCode).join();
-  const forced = new Set();
-  const isKey = k => {
-    const nb = nbrs.get(k);
-    if (!nb || nb.size !== 2 || terminals.has(k) || forced.has(k)) return true;
-    const [x, y] = [...nb];
-    return lineSetKey(edges.get(ek(k, x))) !== lineSetKey(edges.get(ek(k, y)));
-  };
-  // Chains: runs of stops between junctions that carry the same set of lines
-  const chains = [], used = new Set();
-  const walk = start => {
-    for (const nb of nbrs.get(start) || []) {
-      if (used.has(ek(start, nb))) continue;
-      const path = [start]; let prev = start, cur = nb, guard = 0;
-      used.add(ek(start, nb));
-      while (!isKey(cur) && guard++ < nodes.size + 2) {
-        path.push(cur);
-        const next = [...nbrs.get(cur)].find(x => x !== prev);
-        if (next == null || used.has(ek(cur, next))) break;
-        used.add(ek(cur, next)); prev = cur; cur = next;
+    const seq = orig.get(L), others = lines.filter(M => M !== L && M.code === L.code).map(M => orig.get(M));
+    L.pass = new Set();
+    if (!others.length) continue;
+    const out = [seq[0]], map = [0], inL = new Set(seq);
+    let i = 0;
+    while (i < seq.length - 1) {
+      let best = null;
+      for (let j = i + 1; j <= Math.min(i + 3, seq.length - 1) && !best; j++) {
+        const a = seq[i], b = seq[j], own = seq.slice(i + 1, j);
+        if ([a, b, ...own].some(x => nodes.get(x).virtual)) continue;
+        for (const ms of others) for (let p = 0; p < ms.length && !best; p++) if (ms[p] === a) for (const s of [1, -1]) for (let k = 2; k <= 3 && !best; k++) {
+          if (ms[p + s * k] !== b) continue;
+          const mids = []; for (let t = 1; t < k; t++) mids.push(ms[p + s * t]);
+          if (mids.some(x => inL.has(x) || nodes.get(x).virtual)) continue;
+          const lenL = lenOf([a, ...own, b]), lenM = lenOf([a, ...mids, b]);
+          if (lenM > 1.5 * lenL + 250 || lenL > 1.5 * lenM + 250) continue;
+          best = { j, own, mids };
+        }
       }
-      path.push(cur);
-      chains.push({ nodes: path, lines: [...edges.get(ek(path[0], path[1])).lines].sort(byCode) });
+      if (!best) { i++; out.push(seq[i]); map[i] = out.length - 1; continue; }
+      const A = geoOf(seq[i]), v = sub(geoOf(seq[best.j]), A);
+      const proj = k => { const g = sub(geoOf(k), A); return g[0] * v[0] + g[1] * v[1]; };
+      const all = [...best.own.map((k, t) => ({ k, at: i + 1 + t })), ...best.mids.map(k => ({ k, at: -1 }))]
+        .sort((x, y) => proj(x.k) - proj(y.k) || (x.k < y.k ? -1 : 1));
+      for (const x of all) {
+        out.push(x.k);
+        if (x.at < 0) { L.pass.add(out.length - 1); inL.add(x.k); } else map[x.at] = out.length - 1;
+      }
+      i = best.j; out.push(seq[i]); map[i] = out.length - 1;
     }
-  };
-  for (const k of nodes.keys()) if (isKey(k)) walk(k);
-  for (const [k, e] of edges) if (!used.has(k)) { forced.add(e.a); walk(e.a); }   // loops without junctions
+    L.seq = out; L.quayToSeq = L.quayToSeq.map(q => map[q]);
+  }
+  const { edges, terminals, chains } = buildChains(nodes, lines);
 
-  // Lay out the junctions
-  const keys = [...new Set(chains.flatMap(c => [c.nodes[0], c.nodes.at(-1)]))];
+  // Hop lengths in grid cells: an ordinary hop is one cell, a long hop without stops (a tunnel, a
+  // motorway stretch) up to five, so a bypass reads as one. Tunnel portals and forks take little room.
   const geo = k => { const n = nodes.get(k); return [n.gx / n.n, -n.gy / n.n]; };
-  // Each hop between stops gets a drawn length from its real length: an ordinary hop is one GAP,
-  // a long hop without stops (a tunnel, a motorway stretch) up to seven, so it reads as a detour.
-  const hopGeo = c => c.nodes.slice(1).map((k, i) => Math.hypot(...sub(geo(k), geo(c.nodes[i]))));
-  const allHops = chains.flatMap(hopGeo).filter(d => d > 1).sort((a, b) => a - b);
-  const medHop = allHops.length ? allHops[Math.floor(allHops.length / 2)] : 400;
+  const geoLen = e => Math.hypot(...sub(geo(e.a), geo(e.b)));
+  const stopHops = [...edges.values()].filter(e => !nodes.get(e.a).virtual && !nodes.get(e.b).virtual).map(geoLen).sort((a, b) => a - b);
+  const medHop = stopHops.length ? Math.max(150, stopHops[Math.floor(stopHops.length / 2)]) : 400;
+  const hopW = new Map();
+  for (const [k, e] of edges) {
+    const virt = nodes.get(e.a).virtual || nodes.get(e.b).virtual;
+    // shared stretches get more room: their bundles are wide and their junctions many
+    hopW.set(k, Math.min(5, Math.max(virt ? 0.6 : 1, geoLen(e) / medHop)) * (1 + HOP_PER_LINE * (e.lines.size - 1)));
+  }
+  const adj = new Map();
+  for (const [k, e] of edges) for (const [x, y] of [[e.a, e.b], [e.b, e.a]]) { if (!adj.has(x)) adj.set(x, []); adj.get(x).push([y, hopW.get(k)]); }
+  const keys = [...nodes.keys()].filter(k => adj.has(k)).sort();
+  const geoU = new Map(keys.map(k => { const g = geo(k); return [k, [g[0] / medHop, g[1] / medHop]]; }));
+  const sp = stressLayout(keys, adj, geoU, 40);
   for (const c of chains) {
-    const hops = hopGeo(c).map(d => GAP * Math.min(7, Math.max(0.8, d / medHop)));
-    c.len = hops.reduce((a, b) => a + b, 0) || GAP;
+    const hops = c.nodes.slice(1).map((k, i) => hopW.get(ek(c.nodes[i], k)));
+    c.hopLen = hops.reduce((a, b) => a + b, 0);
     c.frac = [0]; let acc = 0;
-    for (const h of hops) { acc += h; c.frac.push(acc / c.len); }
+    for (const h of hops) { acc += h; c.frac.push(c.hopLen ? acc / c.hopLen : 1); }
   }
-  const ratios = chains.map(c => { const d = Math.hypot(...sub(geo(c.nodes.at(-1)), geo(c.nodes[0]))); return d > 1 ? c.len / d : null; }).filter(Boolean).sort((a, b) => a - b);
-  const scale = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0.1;
-  const P = new Map(keys.map(k => { const g = geo(k); return [k, [g[0] * scale, g[1] * scale]]; }));
-  const G = new Map(keys.map(k => [k, P.get(k).slice()]));
-  const ks = keys.map(k => P.get(k));
-  for (let it = 0; it < 700; it++) {
-    for (const c of chains) {
-      const a = P.get(c.nodes[0]), b = P.get(c.nodes.at(-1));
-      if (a === b) continue;
-      const v = sub(b, a), ang = Math.atan2(v[1], v[0]), snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
-      const L = c.len, corr = [(Math.cos(snap) * L - v[0]) * 0.06, (Math.sin(snap) * L - v[1]) * 0.06];
-      a[0] -= corr[0] / 2; a[1] -= corr[1] / 2; b[0] += corr[0] / 2; b[1] += corr[1] / 2;
-    }
-    for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
-      const v = sub(ks[j], ks[i]); let d = Math.hypot(...v); const min = 1.6 * GAP;
-      if (d >= min) continue;
-      if (d < 0.01) { v[0] = 1; v[1] = 0.5; d = 1.1; }
-      const f = (min - d) / d * 0.25;
-      ks[i][0] -= v[0] * f; ks[i][1] -= v[1] * f; ks[j][0] += v[0] * f; ks[j][1] += v[1] * f;
-    }
-    for (const k of keys) { const p = P.get(k), g = G.get(k); p[0] += (g[0] - p[0]) * 0.003; p[1] += (g[1] - p[1]) * 0.003; }
-  }
-  // Final pass: walk out from the busiest junction and set each nearly-octilinear stretch exactly
-  // straight. Stretches that close a loop keep their position and get a bend instead.
-  const adj = new Map(keys.map(k => [k, []]));
-  for (const c of chains) { const a = c.nodes[0], b = c.nodes.at(-1); if (a !== b) { adj.get(a).push([b, c]); adj.get(b).push([a, c]); } }
-  const seen = new Set();
-  // Directions (0..7, steps of 45°) already taken at each junction: two stretches leaving the same
-  // junction in the same direction would be drawn on top of each other, so the later one turns
-  // 45° to the side that fits its real direction best.
-  const usedDir = new Map(keys.map(k => [k, new Set()]));
-  const dirIdx = a => ((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8;
-  for (const root of [...keys].sort((x, y) => adj.get(y).length - adj.get(x).length)) {
-    if (seen.has(root)) continue;
-    seen.add(root); const queue = [root];
-    while (queue.length) {
-      const cur = queue.shift(), pc = P.get(cur);
-      // busiest stretches first, so they keep the straightest direction
-      for (const [other, c] of [...adj.get(cur)].sort((x, y) => y[1].lines.length - x[1].lines.length)) {
-        if (seen.has(other)) continue;
-        seen.add(other); queue.push(other);
-        const po = P.get(other), v = sub(po, pc), ang = Math.atan2(v[1], v[0]);
-        let idx = dirIdx(ang);
-        const taken = usedDir.get(cur);
-        if (taken.has(idx)) {
-          const step = Math.atan2(Math.sin(ang - idx * Math.PI / 4), Math.cos(ang - idx * Math.PI / 4)) >= 0 ? 1 : -1;
-          const alt = [idx + step, idx - step, idx + 2 * step, idx - 2 * step].map(i => ((i % 8) + 8) % 8).find(i => !taken.has(i));
-          if (alt != null) idx = alt;
-        } else if (Math.abs(ang - Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)) > 0.4) { taken.add(idx); usedDir.get(other).add((idx + 4) % 8); continue; }
-        taken.add(idx); usedDir.get(other).add((idx + 4) % 8);
-        const snap = idx * Math.PI / 4;
-        const L = Math.max(Math.hypot(...v), c.len * 0.75);
-        po[0] = pc[0] + Math.cos(snap) * L; po[1] = pc[1] + Math.sin(snap) * L;
-      }
-    }
-  }
+  gridRoute(chains, sp);
+
   // Geometry per chain and per line within it
-  const edgeAt = new Map();
+  const edgeAt = new Map(), junction = new Set();
   for (const c of chains) {
-    c.path = elbow(P.get(c.nodes[0]), P.get(c.nodes.at(-1)));
-    if (c.nodes[0] === c.nodes.at(-1)) c.path = [P.get(c.nodes[0]), [P.get(c.nodes[0])[0] + GAP, P.get(c.nodes[0])[1] + GAP * (c.nodes.length - 1) / 2], P.get(c.nodes[0])];
-    c.off = new Map(c.lines.map((code, i) => [code, offsetPath(c.path, (i - (c.lines.length - 1) / 2) * LINE_SEP)]));
+    junction.add(c.nodes[0]); junction.add(c.nodes.at(-1));
     for (let j = 0; j < c.nodes.length - 1; j++) edgeAt.set(c.nodes[j] + ">" + c.nodes[j + 1], { c, j, rev: false }), edgeAt.set(c.nodes[j + 1] + ">" + c.nodes[j], { c, j, rev: true });
   }
+  orderLines(chains, lines, edgeAt, k => junction.has(k));
+  for (const c of chains) c.off = new Map(c.lines.map((code, i) => [code, offsetPath(c.path, (i - (c.lines.length - 1) / 2) * LINE_SEP)]));
+  // Lines turning at a junction get a short curve between the two chains
+  const curve = (pIn, dIn, pOut, dOut) => {
+    const cr = dIn[0] * dOut[1] - dIn[1] * dOut[0];
+    if (Math.abs(cr) < 0.2) return [];
+    const wx = pOut[0] - pIn[0], wy = pOut[1] - pIn[1];
+    const s = (wx * dOut[1] - wy * dOut[0]) / cr, t = (wx * dIn[1] - wy * dIn[0]) / cr;
+    if (!(s > 0 && t > 0 && s < GRID && t < GRID)) return [];
+    const C = [pIn[0] + dIn[0] * s, pIn[1] + dIn[1] * s];
+    return [0.2, 0.4, 0.5, 0.6, 0.8].map(u => [0, 1].map(i => (1 - u) * (1 - u) * pIn[i] + 2 * u * (1 - u) * C[i] + u * u * pOut[i]));
+  };
   for (const L of lines) {
     // One drawn path per line; seqArc[i] = distance along it to stop i
-    const path = [], seqArc = []; let acc = 0;
+    const path = [], seqArc = []; let acc = 0, lastC = null;
     const step = p => { if (path.length) acc += Math.hypot(p[0] - path.at(-1)[0], p[1] - path.at(-1)[1]); path.push(p); };
     for (let i = 0; i < L.seq.length - 1; i++) {
       const e = edgeAt.get(L.seq[i] + ">" + L.seq[i + 1]);
@@ -1119,14 +1455,21 @@ function buildNetwork(codes) {
         part = subPath(op, tot * e.c.frac[e.j], tot * e.c.frac[e.j + 1]);
         if (e.rev) part.reverse();
       }
-      step(part[0]); seqArc.push(acc);
+      let arcHere = null;
+      if (e && lastC && e.c !== lastC && path.length > 1 && part.length > 1) {
+        const a = path.at(-2), b = path.at(-1), la = Math.hypot(...sub(b, a)) || 1, lb = Math.hypot(...sub(part[1], part[0])) || 1;
+        const cv = curve(b, [(b[0] - a[0]) / la, (b[1] - a[1]) / la], part[0], [(part[1][0] - part[0][0]) / lb, (part[1][1] - part[0][1]) / lb]);
+        cv.forEach((p, j) => { step(p); if (j === 2) arcHere = acc; });
+      }
+      step(part[0]); seqArc.push(arcHere ?? acc);
       for (const p of part.slice(1)) step(p);
+      if (e) lastC = e.c;
     }
     seqArc.push(acc);
     L.path = path; L.seqArc = seqArc;
     L.stopPts = seqArc.map(t => pointAt(path, t));
   }
-  return { nodes, lines, chains, terminals };
+  return { nodes, lines, chains, terminals, junction };
 }
 
 function renderDiagram(now) {
@@ -1162,13 +1505,53 @@ function el(tag, attrs = {}, parent) {
 }
 const dOf = pts => "M" + pts.map(p => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L");
 
+// Collision test for convex polygons (labels, line pieces), separating axis theorem
+function polysOverlap(a, b) {
+  for (const poly of [a, b]) for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length], ax = q[1] - p[1], ay = p[0] - q[0];
+    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+    for (const v of a) { const d = v[0] * ax + v[1] * ay; a0 = Math.min(a0, d); a1 = Math.max(a1, d); }
+    for (const v of b) { const d = v[0] * ax + v[1] * ay; b0 = Math.min(b0, d); b1 = Math.max(b1, d); }
+    if (a1 <= b0 || b1 <= a0) return false;
+  }
+  return true;
+}
+const segPoly = (a, b, hw) => {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, ux = dx / L * hw, uy = dy / L * hw;
+  return [[a[0] - ux - uy, a[1] - uy + ux], [b[0] + ux - uy, b[1] + uy + ux], [b[0] + ux + uy, b[1] + uy - ux], [a[0] - ux + uy, a[1] - uy - ux]];
+};
+// Spatial hash of polygons, for label placement
+class PolyIndex {
+  constructor(cell = 48) { this.cell = cell; this.m = new Map(); }
+  box(poly) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }
+  *cells(b) { const c = this.cell; for (let y = Math.floor(b[1] / c); y <= Math.floor(b[3] / c); y++) for (let x = Math.floor(b[0] / c); x <= Math.floor(b[2] / c); x++) yield x + "," + y; }
+  add(poly, kind) { const it = { poly, kind, b: this.box(poly) }; for (const k of this.cells(it.b)) { if (!this.m.has(k)) this.m.set(k, []); this.m.get(k).push(it); } }
+  hits(poly) {
+    const b = this.box(poly), seen = new Set(), out = [];
+    for (const k of this.cells(b)) for (const it of this.m.get(k) || []) {
+      if (seen.has(it)) continue; seen.add(it);
+      if (it.b[0] < b[2] && it.b[2] > b[0] && it.b[1] < b[3] && it.b[3] > b[1] && polysOverlap(poly, it.poly)) out.push(it);
+    }
+    return out;
+  }
+}
+let measureCtx = null;
+function textWidth(s, font) {
+  measureCtx ||= document.createElement("canvas").getContext("2d");
+  if (!measureCtx) return s.length * 6.4;
+  measureCtx.font = font;
+  return measureCtx.measureText(s).width;
+}
+
 function drawNetwork(n) {
   const svg = el("svg", { class: "netmap", role: "img", "aria-label": "Linjekart over valgte linjer" });
   const gLines = el("g", {}, svg), gTun = el("g", {}, svg), gStops = el("g", {}, svg), gLabels = el("g", {}, svg);
-  const tunLabels = new Map();
   el("g", { id: "buses" }, svg);
+  const idx = new PolyIndex();
+  const tunStretches = new Map();
   for (const L of n.lines) {
     el("path", { d: dOf(L.path), fill: "none", style: `stroke:${colorFor(L.code)}`, "stroke-width": LINE_W, "stroke-linejoin": "round", "stroke-linecap": "round" }, gLines);
+    for (let i = 1; i < L.path.length; i++) idx.add(segPoly(L.path[i - 1], L.path[i], LINE_W / 2 + 1), "line");
     // Tunnel stretches: dashed between consecutive tunnel points (portals, forks) of one tunnel
     for (let i = 0; i < L.seq.length - 1; i++) {
       const A = n.nodes.get(L.seq[i]), B = n.nodes.get(L.seq[i + 1]);
@@ -1178,69 +1561,109 @@ function drawNetwork(n) {
       el("path", { d: dOf(subPath(L.path, a, b)), class: "tun-dash", fill: "none", "stroke-width": 2.4, "stroke-dasharray": "5 5" }, gTun);
       // name it once, on its longest stretch (preferring stretches shared by several lines)
       const shared = A.lines.size > 1 && B.lines.size > 1 ? 1 : 0, score = shared * 1e6 + (b - a);
-      const prev = tunLabels.get(A.name);
-      if (!prev || score > prev.score) tunLabels.set(A.name, { score, at: pointAt(L.path, (a + b) / 2) });
+      if (!tunStretches.has(A.name)) tunStretches.set(A.name, []);
+      tunStretches.get(A.name).push({ score, L, a, b });
     }
-  }
-  for (const [name, { at }] of tunLabels) {
-    const lab = el("text", { x: at.p[0] + 12, y: at.p[1] + 4, class: "tun-label" }, gTun);
-    lab.textContent = name;
   }
   // Stops: a pill across all lines at shared stops, a small ring otherwise
   const pts = new Map();
   for (const L of n.lines) L.seq.forEach((k, i) => {
-    if (n.nodes.get(k).virtual) return;      // tunnel portals and forks are not stops
+    if (n.nodes.get(k).virtual || L.pass.has(i)) return;      // tunnel portals and forks are not stops; nor are stops a variant passes
     if (!pts.has(k)) pts.set(k, []); pts.get(k).push({ ...L.stopPts[i], code: L.code });
   });
-  const boxes = [];
-  const order = [...pts.keys()].sort((a, b) => (n.nodes.get(b).lines.size - n.nodes.get(a).lines.size) || (n.terminals.has(b) - n.terminals.has(a)));
-  for (const k of pts.keys()) {
+  const important = k => n.terminals.has(k) || (n.junction.has(k) && n.nodes.get(k).lines.size > 1);
+  const stops = new Map();
+  for (const k of [...pts.keys()].sort()) {
     const list = pts.get(k), node = n.nodes.get(k);
     let A = list[0].p, B = list[0].p, best = 0;
     for (const x of list) for (const y of list) { const d = Math.hypot(...sub(x.p, y.p)); if (d > best) { best = d; A = x.p; B = y.p; } }
-    const big = node.lines.size > 1 || n.terminals.has(k);
+    const big = important(k);
+    let r;
     if (node.lines.size > 1) {
+      r = 6.5;
       el("path", { d: dOf([A, B]), class: "pill-o", "stroke-width": 13, "stroke-linecap": "round" }, gStops);
       el("path", { d: dOf([A, B]), class: "pill-i", "stroke-width": 8, "stroke-linecap": "round" }, gStops);
     } else {
+      r = big ? 7 : 4.6;
       el("circle", { cx: A[0], cy: A[1], r: big ? 5.5 : 3.4, class: "ring", style: `stroke:${colorFor(list[0].code)}`, "stroke-width": big ? 3 : 2.4 }, gStops);
     }
-    list.forEach(x => boxes.push([x.p[0] - 5, x.p[1] - 5, x.p[0] + 5, x.p[1] + 5]));
+    idx.add(segPoly(A, B[0] === A[0] && B[1] === A[1] ? [A[0] + 0.01, A[1]] : B, r), "stop");
+    stops.set(k, { A, B, r, dir: list[0].dir });
     // Invisible hover target so every stop has its name, even when the label is skipped
     const hov = el("circle", { cx: (A[0] + B[0]) / 2, cy: (A[1] + B[1]) / 2, r: Math.max(8, best / 2 + 6), fill: "transparent" }, gStops);
     el("title", {}, hov).textContent = `${node.name} (linje ${[...node.lines].sort(byCode).join(", ")})`;
   }
-  // Labels, most important stops first; skip a label rather than overlap
-  const hit = b => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
-  for (const k of order) {
-    const list = pts.get(k), node = n.nodes.get(k), dir = list[0].dir;
-    const important = node.lines.size > 1 || n.terminals.has(k);
-    const w = node.name.length * (important ? 6.6 : 6.1) + 2, h = 13;
-    let placed = null;
-    for (const s of [1, -1]) {
-      const nx = -dir[1] * s, ny = dir[0] * s;
-      let far = list[0].p, fd = -Infinity;
-      for (const x of list) { const d = x.p[0] * nx + x.p[1] * ny; if (d > fd) { fd = d; far = x.p; } }
-      const ox = far[0] + nx * 10, oy = far[1] + ny * 10;
-      const anchor = nx > 0.35 ? "start" : nx < -0.35 ? "end" : "middle";
-      const x0 = anchor === "start" ? ox : anchor === "end" ? ox - w : ox - w / 2;
-      const yb = Math.abs(nx) > 0.35 ? oy + 4 : ny > 0 ? oy + 10 : oy - 2;
-      const box = [x0, yb - 10, x0 + w, yb + 3];
-      if (!hit(box)) { placed = { x: ox, y: yb, anchor, box }; break; }
+  // Labels: termini and interchanges first, then the rest; a label never covers a line, a stop
+  // or another label (only termini and interchanges are placed anyway if nothing is free).
+  const font = getComputedStyle(document.documentElement).getPropertyValue("--body") || "sans-serif";
+  const D8 = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1]].map(([x, y]) => { const L = Math.hypot(x, y); return [x / L, y / L]; });
+  const BASE = [0, 0.3, 0.6, 0.4, 0.1, 0.45, 0.65, 0.35];   // E, NE, N, NW, W, SW, S, SE
+  const placed = [];
+  const tryPlace = (k, text, cls, imp, s) => {
+    const fs = imp ? 12 : 11, w = textWidth(text, `${imp ? 700 : 500} ${fs}px ${font}`) + 2, h = fs + 2, asc = fs * 0.78;
+    const cands = [];
+    const ldir = s.dir;
+    for (const gap of [4, 12]) D8.forEach((v, i) => {
+      // support point of the stop marker in direction v
+      const sa = s.A[0] * v[0] + s.A[1] * v[1], sb = s.B[0] * v[0] + s.B[1] * v[1], P = sa >= sb ? s.A : s.B;
+      const ax = P[0] + v[0] * (s.r + gap), ay = P[1] + v[1] * (s.r + gap);
+      const sx = Math.round(v[0]), sy = Math.round(v[1]);
+      const x0 = sx > 0 ? ax : sx < 0 ? ax - w : ax - w / 2, y0 = sy > 0 ? ay : sy < 0 ? ay - h : ay - h / 2;
+      const pen = BASE[i] + 1.2 * Math.abs(v[0] * ldir[0] + v[1] * ldir[1]) + (gap > 4 ? 1.5 : 0);
+      cands.push({ pen, poly: [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]], x: x0, y: y0 + asc + 1, rot: 0 });
+    });
+    // Along a horizontal stretch, a label at 45° fits between close stops
+    if (Math.abs(ldir[1]) < 0.3) for (const sgn of [1, -1]) {
+      const v = [sgn * Math.SQRT1_2, -sgn * Math.SQRT1_2], mid = [(s.A[0] + s.B[0]) / 2, (s.A[1] + s.B[1]) / 2];
+      const half = Math.hypot(s.B[0] - s.A[0], s.B[1] - s.A[1]) / 2;
+      const ax = mid[0] + v[0] * (half + s.r + 3), ay = mid[1] + v[1] * (half + s.r + 3);
+      const rotp = ([x, y]) => [ax + (x + y) * Math.SQRT1_2, ay + (y - x) * Math.SQRT1_2];   // rotate -45° about the anchor
+      const xa = sgn > 0 ? 0 : -w;
+      cands.push({ pen: 1.1 + (sgn < 0 ? 0.2 : 0), poly: [[xa, -h / 2], [xa + w, -h / 2], [xa + w, h / 2], [xa, h / 2]].map(rotp), x: ax + (sgn > 0 ? 0 : 0), y: ay, rot: -45, anchor: sgn > 0 ? "start" : "end", asc });
     }
-    if (!placed && important) {
-      const nx = -dir[1], ny = dir[0], p = list[0].p;
-      placed = { x: p[0] + nx * 12, y: p[1] + ny * 12 + 4, anchor: nx >= 0 ? "start" : "end", box: null };
+    cands.sort((a, b) => a.pen - b.pen);
+    let pick = cands.find(c => !idx.hits(c.poly).length);
+    if (!pick && imp) {
+      let bestN = Infinity;
+      for (const c of cands) { const hs = idx.hits(c.poly), v = hs.reduce((s, it) => s + (it.kind === "label" ? 10 : 1), 0) + c.pen * 0.1; if (v < bestN) { bestN = v; pick = c; } }
     }
-    if (!placed) continue;
-    if (placed.box) boxes.push(placed.box);
-    const t = el("text", { x: placed.x.toFixed(1), y: placed.y.toFixed(1), "text-anchor": placed.anchor, class: important ? "lbl imp" : "lbl" }, gLabels);
-    t.textContent = node.name;
-  }
+    if (!pick) return false;
+    idx.add(pick.poly, "label");
+    let t;
+    if (pick.rot) {
+      t = el("text", { x: pick.x.toFixed(1), y: (pick.y + pick.asc / 2 - 1).toFixed(1), "text-anchor": pick.anchor, transform: `rotate(-45 ${pick.x.toFixed(1)} ${pick.y.toFixed(1)})`, class: cls }, gLabels);
+    } else t = el("text", { x: pick.x.toFixed(1), y: pick.y.toFixed(1), class: cls }, gLabels);
+    t.textContent = text;
+    placed.push({ key: k, poly: pick.poly, imp });
+    return true;
+  };
+  const order = [...stops.keys()].sort((a, b) => (important(b) - important(a)) || (n.terminals.has(b) - n.terminals.has(a)) || (n.nodes.get(b).lines.size - n.nodes.get(a).lines.size) || (a < b ? -1 : 1));
+  const firstMinor = order.findIndex(k => !important(k));
+  const placeTunnelLabels = () => {
+    for (const [name, list] of tunStretches) {
+      list.sort((x, y) => y.score - x.score);
+      for (const { L, a, b } of list) {
+        let done = false;
+        for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+          const at = pointAt(L.path, a + (b - a) * f);
+          if (tryPlace("tun:" + name, name, "tun-label", false, { A: at.p, B: at.p, r: 10, dir: at.dir })) { done = true; break; }
+        }
+        if (done) break;
+      }
+    }
+  };
+  order.forEach((k, i) => {
+    if (i === (firstMinor < 0 ? order.length : firstMinor)) placeTunnelLabels();
+    tryPlace(k, n.nodes.get(k).name, important(k) ? "lbl imp" : "lbl", important(k), stops.get(k));
+  });
+  if (firstMinor < 0) placeTunnelLabels();
+  n.labels = placed;
   // Bounds for fitting
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const L of n.lines) for (const p of L.path) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-  svg._bounds = [x0 - 90, y0 - 50, x1 + 140, y1 + 50];
+  const grow = p => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); };
+  for (const L of n.lines) L.path.forEach(grow);
+  for (const l of placed) l.poly.forEach(grow);
+  svg._bounds = [x0 - 24, y0 - 24, x1 + 24, y1 + 24];
   attachPanZoom(svg);
   return svg;
 }
