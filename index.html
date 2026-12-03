@@ -267,6 +267,10 @@ let TUNNELS = FALLBACK_TUNNELS;
 const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const TUNNEL_CACHE_KEY = "bb.tunnels.v1", TUNNEL_CACHE_MS = 7 * 24 * 3600 * 1000;
 const TUNNEL_MIN_M = 200, PORTAL_RADIUS = 300;
+// Only the big tunnels on the bus routes are drawn as tunnels (line map, map, game). All tunnels
+// still count for guessing that a bus has lost GPS inside one.
+const MAJOR_TUNNELS = /fløyfjell|damsgård|løvstakk/i;
+const isMajorTunnel = t => MAJOR_TUNNELS.test(t?.name || "");
 const TUNNEL_SPEED = 12.5;        // m/s (~45 km/h) used to estimate progress through the tunnel
 const TUNNEL_QUIET_S = 40;        // no new position for this long near a portal => probably inside
 const TUNNEL_GRACE_M = 1500;      // after "should have come out" + this distance, stop guessing
@@ -630,7 +634,7 @@ function routeTunnels(route) {
     // Most of a short tunnel; for long tunnels with branches (Fløyfjellstunnelen splits inside the
     // mountain) a good part of one piece is enough, and same-named pieces are joined below
     if (!best || best.d1 - best.d0 < Math.min(t.length * 0.6, Math.max(300, t.length * 0.35))) continue;
-    const r = { name: t.name, d0: best.d0, d1: best.d1 };
+    const r = { name: t.name, d0: best.d0, d1: best.d1, major: isMajorTunnel(t) };
     const same = out.find(o => o.name === r.name && o.d0 < r.d1 + 100 && r.d0 < o.d1 + 100);   // the other tube or branch
     if (same) { same.d0 = Math.min(same.d0, r.d0); same.d1 = Math.max(same.d1, r.d1); } else out.push(r);
   }
@@ -724,7 +728,7 @@ const tunnelLayer = L.layerGroup().addTo(map);
 function drawTunnels() {
   tunnelLayer.clearLayers();
   const labelled = new Set();
-  for (const t of TUNNELS) {
+  for (const t of TUNNELS.filter(isMajorTunnel)) {
     const line = L.polyline(t.pts, { color: "#8a7650", weight: 5, opacity: .7, dashArray: "6 8" }).addTo(tunnelLayer);
     // Name the long tunnels permanently (once per name), the rest on hover
     const permanent = t.length >= 1500 && !labelled.has(t.name);
@@ -901,7 +905,7 @@ function elbow(A, B) {
 // so the line map draws the shared stretch as one bundle and splits it where the tunnel does.
 function tunnelBreakpoints(plan) {
   const byTunnel = new Map();
-  for (const { code, r } of plan) for (const t of r.tunnels || []) {
+  for (const { code, r } of plan) for (const t of (r.tunnels || []).filter(t => t.major)) {
     const samples = [];
     for (const [d, x, y] of r._samples ||= sampleRoute(r, 20)) if (d >= t.d0 && d <= t.d1) samples.push({ d, x, y });
     if (samples.length < 2) continue;

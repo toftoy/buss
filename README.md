@@ -23,6 +23,10 @@ No API key is needed.
 
 ## Tunnels
 
+Only Fløyfjellstunnelen, Damsgårdstunnelen and Løvstakktunnelen are drawn as tunnels (line map,
+map, game); `MAJOR_TUNNELS` in index.html lists them. All road tunnels over 200 m still count
+for guessing that a bus has lost GPS inside one.
+
 GPS doesn't work in tunnels. Buses keep sending reports, but with the position frozen where GPS
 was lost. When a bus's position hasn't changed for 40 s within 300 m of a tunnel portal, heading
 in, the page marks it as "trolig i tunnelen" (dashed marker) and moves it along the tunnel at

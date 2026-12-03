@@ -96,7 +96,7 @@
     const at = (x, y) => x >= 0 && y >= 0 && x < W && y < H ? y * W + x : -1;
     // Roads along each route; tunnel stretches become rock
     for (const r of rs) {
-      const tun = r.tunnels || [];
+      const tun = (r.tunnels || []).filter(t => t.major);
       for (let i = 1; i < r.pxy.length; i++) {
         const a = r.pxy[i - 1], b = r.pxy[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
         for (let m = 0; m <= L; m += cell / 3) {
@@ -149,7 +149,7 @@
       for (const r of regularPatterns(main)) {
       const pts = [];
       for (let i = 0; i < r.pxy.length; i++) {
-        const tun = (r.tunnels || []).some(t => r.cum[i] > t.d0 && r.cum[i] < t.d1);
+        const tun = (r.tunnels || []).some(t => t.major && r.cum[i] > t.d0 && r.cum[i] < t.d1);
         pts.push([...toCell(r.pxy[i]), tun]);
       }
       lines.push({ code, color: cssColor(code), pts });
