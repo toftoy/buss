@@ -939,17 +939,27 @@ function tunnelBreakpoints(plan) {
     const raw = [];
     for (const e of entries) {
       const others = entries.filter(o => o.code !== e.code);
-      const shared = e.samples.map(p => others.some(o => o.samples.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 70)));
+      // 150 m: the northbound and southbound tubes run side by side and count as one way through
+      const shared = e.samples.map(p => others.some(o => o.samples.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 150)));
       const pts = [{ ...e.samples[0], portal: "in" }];
       for (let i = 1; i < e.samples.length; i++) if (shared[i] !== shared[i - 1]) pts.push(e.samples[i]);
       pts.push({ ...e.samples.at(-1), portal: "out" });
       for (const p of pts) raw.push({ e, ...p });
     }
-    // Cluster nearby points (one portal / one fork), shared between lines
+    // Cluster nearby points (one portal / one fork), shared between lines and both directions.
+    // A tunnel with separate one-way tubes (Fløyfjellstunnelen) has its two portals at each end
+    // several hundred metres apart; on the line map they are one end of the tunnel.
+    // Which end of the tunnel each portal belongs to: the two portal points furthest apart mark
+    // the ends; every portal joins the end it is nearest to (within 1.2 km).
+    const portals = raw.filter(p => p.portal);
+    let E1 = portals[0], E2 = portals[0], far = -1;
+    for (const a of portals) for (const b of portals) { const d = Math.hypot(a.x - b.x, a.y - b.y); if (d > far) { far = d; E1 = a; E2 = b; } }
+    for (const p of portals) p.end = Math.hypot(p.x - E1.x, p.y - E1.y) <= Math.hypot(p.x - E2.x, p.y - E2.y) ? 1 : 2;
     const clusters = [];
     for (const p of raw) {
-      let c = clusters.find(c => Math.hypot(c.x - p.x, c.y - p.y) < 350);   // the two tubes' portals can be a few hundred metres apart
-      if (!c) { c = { x: p.x, y: p.y, n: 0, sx: 0, sy: 0, key: `tun:${name}:${clusters.length}` }; clusters.push(c); }
+      const kind = p.portal ? "portal" + p.end : "fork", rad = p.portal ? 1200 : 350;
+      let c = clusters.find(c => c.kind === kind && Math.hypot(c.x - p.x, c.y - p.y) < rad);
+      if (!c) { c = { kind, x: p.x, y: p.y, n: 0, sx: 0, sy: 0, key: `tun:${name}:${clusters.length}` }; clusters.push(c); }
       c.sx += p.x; c.sy += p.y; c.n++; c.x = c.sx / c.n; c.y = c.sy / c.n;
       p.c = c;
     }
