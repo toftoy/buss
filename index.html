@@ -92,8 +92,6 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .deps .when { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; }
 .deps .when small { display: block; font-weight: 600; font-size: 11px; color: var(--late); }
 .bus.wait .b { background: var(--panel); color: var(--c); border: 2px solid var(--c); }
-.bus.plan .b { border: 2px dotted #fff; box-shadow: 0 0 0 2px var(--c), 0 1px 4px rgba(0,0,0,.35); }
-.meta.plan { color: var(--muted); font-style: italic; }
 .nbus.wait .nb-dot { fill: var(--bg); stroke: var(--c); }
 .nbus.wait .nb-txt { fill: var(--c); }
 .meta.wait { color: var(--muted); font-style: italic; }
@@ -794,7 +792,7 @@ function iconFor(v, fav, stale, g, mo, trip) {
   return L.divIcon({
     className: "",
     iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2],
-    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip?.waiting ? "wait" : ""} ${v.scheduled ? "plan" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
+    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip?.waiting ? "wait" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
       ${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
   });
 }
@@ -812,7 +810,7 @@ function popupFor(v, g, now) {
     ${(() => { const det = detourOf(v); return det ? `<span style="color:var(--warn);font-weight:600">Omkjøring via ${esc(det.via)}</span><br>` : ""; })()}
     ${(() => { const t = tripInfo(v, now); return t.waiting ? `<i>${esc(waitText(t))}</i><br>` : t.next ? `Neste tur: ${esc(clock(t.next.expDep))} fra ${esc(t.next.origin)}<br>` : ""; })()}
     ${(() => { const mo = motionOf(v, now, g); return mo ? `<span${mo.state === "queue" ? ' style="color:var(--warn);font-weight:600"' : ""}>${esc(motionText(mo))}</span><br>` : ""; })()}
-    ${v.scheduled ? `<i style="color:var(--muted)">${esc(PLAN_TEXT)}</i>` : `${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>`}
+    ${d.text ? esc(d.text) + "<br>" : ""}<span style="color:var(--muted)">Siste GPS-posisjon for ${esc(fmtAge(lastFix))} siden</span>
     <br><button class="popadd popinfo" data-key="${esc(keyOf(v))}">Mer om bussen</button>
     ${!isMine(v.line?.publicCode) && v.line?.publicCode ? `<button class="popadd" data-code="${esc(v.line.publicCode)}">Legg til linje ${esc(v.line.publicCode)}</button>` : ""}`;
 }
@@ -987,7 +985,7 @@ function tunnelBreakpoints(plan) {
 }
 // Stops that the line map shows as one stop area (one junction, one name). Add more groups here.
 const STOP_AREAS = [
-  { name: "Festplassen / Olav Kyrres gate", stops: ["Festplassen", "Olav Kyrres gate", "Byparken"] }   // either side of Byparken; Bybanen stops in the park
+  { name: "Festplassen / Olav Kyrres gate", stops: ["Festplassen", "Olav Kyrres gate"] }   // either side of Byparken
 ];
 const areaOf = q => { const n = norm(q.spName || q.name); return STOP_AREAS.find(a => a.stops.some(x => norm(x) === n)); };
 const stopKey = q => { const a = areaOf(q); return a ? "area:" + norm(a.name) : q.sp || "n:" + norm(q.name); };
@@ -1899,8 +1897,7 @@ function renderChips() {
     b.setAttribute("aria-pressed", active.has(code));
     b.title = active.has(code) ? `Skjul linje ${code}` : `Vis linje ${code}`;
     const nAlerts = alertsByLine.get(code)?.length || 0;
-    const noun = TRAM_LINES.has(code) ? (n === 1 ? "vogn" : "vogner") : (n === 1 ? "buss" : "busser");
-    b.innerHTML = `${esc(code)}<small>${n} ${noun}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
+    b.innerHTML = `${esc(code)}<small>${n} ${n === 1 ? "buss" : "busser"}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
     b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); saveLines(); render(); };
     const x = document.createElement("button");
     x.className = "rm"; x.textContent = "×"; x.title = x.ariaLabel = `Fjern linje ${code}`;
@@ -1914,11 +1911,8 @@ function renderChips() {
   const inTraffic = new Map();
   for (const v of liveVehicles(Date.now())) { const c = v.line?.publicCode; if (c) inTraffic.set(c, (inTraffic.get(c) || 0) + 1); }
   const dl = document.getElementById("lineOptions"); dl.textContent = "";
-  for (const c of [...inTraffic.keys()].filter(c => !isMine(c) && !TRAM_LINES.has(c)).sort(byCode)) {
+  for (const c of [...inTraffic.keys()].filter(c => !isMine(c)).sort(byCode)) {
     const o = document.createElement("option"); o.value = c; o.label = `${inTraffic.get(c)} i trafikk`; dl.appendChild(o);
-  }
-  for (const c of [...TRAM_LINES].filter(c => !isMine(c))) {
-    const o = document.createElement("option"); o.value = c; o.label = `Bybanen (etter ruteplan)`; dl.appendChild(o);
   }
   const others = liveVehicles(Date.now()).filter(v => !isMine(v.line?.publicCode)).length;
   document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
@@ -1928,7 +1922,7 @@ function saveLines() {
   store.set("bb.lines", myLines); store.set("bb.active", [...active]);
   // Fetch deviation messages again when the set of lines changes
   const k = lineCodes().join();
-  if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); loadTimetables(); loadTrams(); }
+  if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); loadTimetables(); }
 }
 function addLine(raw) {
   const code = String(raw || "").trim().toUpperCase();
@@ -1942,8 +1936,7 @@ function addLine(raw) {
   myLines.push({ code, c });
   active.add(code);
   const running = [...vehicles.values()].some(v => v.line?.publicCode === code);
-  hint.textContent = TRAM_LINES.has(code) ? `Bybanen sender ikke posisjon. Vognene på linje ${code} vises der de skal være etter ruteplanen.`
-    : running ? "" : `Linje ${code} har ingen busser ute akkurat nå. Den vises når den kjører.`;
+  hint.textContent = running ? "" : `Linje ${code} har ingen busser ute akkurat nå. Den vises når den kjører.`;
   saveLines(); render(); poll();
 }
 function removeLine(code) {
@@ -1971,7 +1964,7 @@ function renderList(now) {
     const li = document.createElement("li"); li.tabIndex = 0;
     li.innerHTML = `<div class="badge ${tun ? "tun" : ""}" style="--c:${colorFor(v.line.publicCode)}">${esc(v.line.publicCode)}</div>
       <div style="min-width:0"><div class="dest">${esc(v.destinationName || "Ukjent destinasjon")}</div>
-      ${v.scheduled ? `<div class="meta plan">${esc(PLAN_SHORT)}</div>` : ""}<div ${v.scheduled ? "hidden " : ""}class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" || det ? "queue" : ""}">${det && !trip.waiting ? esc(`Omkjøring via ${det.via} · `) : ""}${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
+      <div class="meta ${g ? "tun" : trip.waiting ? "wait" : mo?.state === "queue" || det ? "queue" : ""}">${det && !trip.waiting ? esc(`Omkjøring via ${det.via} · `) : ""}${g ? esc(tunnelText(g)) : trip.waiting ? esc(waitText(trip)) : mo ? esc(motionText(mo)) : "Posisjon " + esc(fmtAge(now - (h?.lastUpd ?? now))) + " gammel"}</div></div>
       <div class="delay ${d.cls}">${esc(d.text)}</div>`;
     li.onclick = () => { focusVehicle(keyOf(v)); openBus(keyOf(v)); };
     li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); focusVehicle(keyOf(v)); openBus(keyOf(v)); } };
@@ -2098,9 +2091,8 @@ async function poll() {
       if (!g || g.overdue) { vehicles.delete(key); history.delete(key); }
     }
     for (const code of lineCodes()) if (active.has(code)) loadRoute(code);
-    syncTrams(now);
     render();
-    const inService = [...vehicles.values()].filter(v => !v.scheduled && !tripInfo(v, now).hidden).length;
+    const inService = [...vehicles.values()].filter(v => !tripInfo(v, now).hidden).length;
     setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${inService} busser i trafikk`, "ok");
   } catch (e) {
     setStatus(`Fikk ikke hentet posisjoner (${e.message}). Prøver igjen om litt.`, "err");
@@ -2320,8 +2312,7 @@ function renderDepartures(now) {
     const li = document.createElement("li"); li.className = "dep";
     const bus = j.vehicleId ? [...vehicles.values()].find(v => v.vehicleId === j.vehicleId) : null;
     let info, ok = false;
-    if (TRAM_LINES.has(j.code)) info = "Bybanen, etter ruteplan";
-    else if (!j.vehicleId) info = "Ingen buss tildelt ennå";
+    if (!j.vehicleId) info = "Ingen buss tildelt ennå";
     else if (!bus) info = `Buss ${j.vehicleId} er tildelt, men ikke synlig nå`;
     else {
       const cur = curTripByVehicle.get(j.vehicleId);
@@ -2411,7 +2402,7 @@ function renderBus(now) {
   const code = v.line?.publicCode ?? "?", h = history.get(busKey);
   const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), d = delayInfo(v.delay);
   const det = detourOf(v);
-  const state = v.scheduled ? { cls: "wait", text: PLAN_TEXT } : det && !trip.waiting ? { cls: "queue", text: `Omkjøring via ${det.via}` + (mo ? ` · ${motionText(mo)}` : "") }
+  const state = det && !trip.waiting ? { cls: "queue", text: `Omkjøring via ${det.via}` + (mo ? ` · ${motionText(mo)}` : "") }
     : g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
     : mo ? { cls: mo.state === "queue" ? "queue" : "", text: motionText(mo) } : { cls: "", text: "Underveis" };
   const lastRep = h?.lastUpd ?? Date.parse(v.lastUpdated);
@@ -2464,76 +2455,9 @@ function renderBus(now) {
   win.querySelector(".go").onclick = () => focusVehicle(busKey);
 }
 
-// ---------- Bybanen (light rail) ----------
-// Bybanen sends no positions to Entur, and its "real-time" times are the timetable. Where a tram
-// should be is worked out from the timetable: between the stop it last left and the next, along
-// the track. Shown clearly as "etter ruteplan", never as a live position.
-const TRAM_LINES = new Set(["1", "2"]);
-const PLAN_TEXT = "Posisjon beregnet fra ruteplanen. Bybanen sender ikke sanntidsposisjon, så forsinkelser vises ikke.";
-const PLAN_SHORT = "Etter ruteplan (bybanen sender ikke posisjon)";
-const TRAM_MS = 5 * 60 * 1000;
-const tramTrips = new Map();       // code -> { t, trips: [{ sj, dest, calls: [{ name, pos, arr, dep }] }] }
-async function loadTrams() {
-  for (const code of lineCodes().filter(c => active.has(c) && TRAM_LINES.has(c))) {
-    const have = tramTrips.get(code);
-    if (have && Date.now() - have.t < TRAM_MS) continue;
-    tramTrips.set(code, { t: Date.now(), trips: have?.trips || [] });
-    const q = `{ timetables(codespaceId: "SKY", lineRef: "SKY:Line:${code}") { serviceJourney { id } destinationName
-      calls { order stopPoint { name location { latitude longitude } } aimedArrivalTime expectedArrivalTime aimedDepartureTime expectedDepartureTime } } }`;
-    try {
-      const res = await fetch(VEHICLES_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query: q }) });
-      const json = await res.json();
-      const trips = (json.data?.timetables || []).map(j => ({
-        sj: j.serviceJourney?.id, dest: j.destinationName,
-        calls: [...(j.calls || [])].sort((a, b) => a.order - b.order).map(c => ({
-          name: c.stopPoint?.name || "", pos: c.stopPoint?.location ? [c.stopPoint.location.latitude, c.stopPoint.location.longitude] : null,
-          arr: tOf(c.expectedArrivalTime) ?? tOf(c.aimedArrivalTime), dep: tOf(c.expectedDepartureTime) ?? tOf(c.aimedDepartureTime)
-        }))
-      })).filter(t => t.sj && t.calls.length > 1);
-      tramTrips.set(code, { t: Date.now(), trips });
-    } catch (e) { console.warn("Bybanen:", e.message); }
-  }
-  syncTrams(Date.now()); render();
-}
-// Point (lat, lon) and bearing at distance d along a route pattern
-function pointOnRoute(r, d) {
-  const { pxy, cum, poly } = r;
-  let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
-  const span = cum[i] - cum[i - 1], f = span ? Math.max(0, Math.min(1, (d - cum[i - 1]) / span)) : 0;
-  return { pos: lerp(poly[i - 1], poly[i], f), bearing: bearingOf(poly[i - 1], poly[i]) };
-}
-function syncTrams(now) {
-  for (const [k, v] of vehicles) if (v.scheduled) vehicles.delete(k);
-  for (const code of lineCodes().filter(c => active.has(c) && TRAM_LINES.has(c))) {
-    const r = routes.get(code); if (!r?.quays) continue;
-    const pats = allPatterns(r);
-    const posOfStop = c => c.pos || pats.flatMap(p => p.quays).find(q => norm(q.spName || q.name) === norm(c.name))?.pos;
-    for (const trip of tramTrips.get(code)?.trips || []) {
-      const c = trip.calls;
-      const start = c[0].dep ?? c[0].arr, end = c.at(-1).arr ?? c.at(-1).dep;
-      if (start == null || end == null || now < start || now > end) continue;
-      let i = 0; while (i < c.length - 1 && (c[i + 1].arr ?? c[i + 1].dep) <= now) i++;
-      const a = posOfStop(c[i]), b = posOfStop(c[Math.min(i + 1, c.length - 1)]);
-      if (!a || !b) continue;
-      const leave = c[i].dep ?? c[i].arr, reach = c[i + 1]?.arr ?? c[i + 1]?.dep ?? leave;
-      const f = now <= leave ? 0 : Math.min(1, (now - leave) / Math.max(1, reach - leave));
-      // along the track: the pattern that fits both stops best
-      let best = null;
-      for (const p of pats) { const pa = project(p, a), pb = project(p, b), fit = pa.dist + pb.dist; if (pb.d >= pa.d && (!best || fit < best.fit)) best = { p, pa, pb, fit }; }
-      let pos, bearing;
-      if (best && best.fit < 300) ({ pos, bearing } = pointOnRoute(best.p, best.pa.d + (best.pb.d - best.pa.d) * f));
-      else { pos = lerp(a, b, f); bearing = bearingOf(a, b); }
-      const v = { vehicleId: "plan:" + trip.sj, scheduled: true, destinationName: trip.dest, bearing, delay: null, lastUpdated: new Date(now).toISOString(),
-        vehicleStatus: "IN_PROGRESS", line: { lineRef: "SKY:Line:" + code, publicCode: code, lineName: "Bybanen" }, location: { latitude: pos[0], longitude: pos[1] } };
-      vehicles.set(keyOf(v), v);
-    }
-  }
-}
-setInterval(() => { if (!document.hidden) loadTrams(); }, 60 * 1000);
-
 loadTunnels();
 setView(view);
-poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); loadTimetables(); loadTrams(); });
+poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); loadTimetables(); });
 setInterval(poll, POLL_MS);
 setInterval(() => { if (!document.hidden) loadSituations(); }, SITUATIONS_MS);
 setInterval(() => { if (!document.hidden) loadTimetables(); }, TIMETABLES_MS);
