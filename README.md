@@ -141,3 +141,12 @@ tracks, and a bus following one, well away from the regular route, is marked "Om
 (list, map bubble, bus window, game HUD). All variants still count for tunnels, stops and termini;
 regular variants (e.g. a stop served in one direction only) are drawn. In 3D, shop and café icons are hidden
 (street names and public transport stops stay).
+
+## Bybanen
+
+Bybanen (lines 1 and 2) can be chosen like any line. It sends no positions to Entur, and its
+real-time times are just the timetable, so each tram is placed where it should be according to
+the timetable (`timetables` in the vehicle API, refreshed every 5 minutes), interpolated between
+the stop it last left and the next one along the track. These trams have a dotted outline and say
+"Etter ruteplan" everywhere; they don't count as buses in traffic, and delays aren't shown.
+Byparken is part of the Festplassen / Olav Kyrres gate stop area in the line map.
