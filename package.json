@@ -1,0 +1,12 @@
+{
+  "name": "buss",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test jakt/test/*.test.js",
+    "e2e": "node jakt/test/e2e.js"
+  },
+  "devDependencies": {
+    "leaflet": "1.9.4"
+  }
+}
