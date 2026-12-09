@@ -1,0 +1,99 @@
+// Data from Entur (real-time positions, routes, stops) and OpenStreetMap (landmarks).
+// Parsers are pure so they can be tested; fetch* wrappers only do the HTTP.
+import { toXY, cumulative, project, decodePolyline } from "./geo.js";
+
+export const CLIENT_NAME = "privat-bergen-bussmap";
+export const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
+export const JOURNEY_URL = "https://api.entur.io/journey-planner/v3/graphql";
+export const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+export const BERGEN_BBOX = { minLat: 60.33, minLon: 5.20, maxLat: 60.48, maxLon: 5.42 };
+
+const gql = async (url, query, variables, fetchImpl) => {
+  const res = await fetchImpl(url, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query, variables }) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const json = await res.json();
+  if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
+  return json;
+};
+
+// The feed can hold several entries per bus, one per trip (the one just finished next to the one
+// it is on). Keep the one that applies now: in progress, then at origin, assigned, ..., completed.
+const STATUS_RANK = { IN_PROGRESS: 0, AT_ORIGIN: 1, ASSIGNED: 2, OFF_ROUTE: 3, COMPLETED: 5, CANCELLED: 6 };
+export function parseVehicles(json) {
+  const best = new Map();
+  for (const v of json?.data?.vehicles || []) {
+    if (!v?.vehicleId || !v.location || !v.line?.publicCode) continue;
+    const rank = x => STATUS_RANK[x.vehicleStatus] ?? 4, cur = best.get(v.vehicleId);
+    if (!cur || rank(v) < rank(cur) || (rank(v) === rank(cur) && Date.parse(v.lastUpdated) > Date.parse(cur.lastUpdated))) best.set(v.vehicleId, v);
+  }
+  return [...best.values()].map(v => ({
+    vehicleId: v.vehicleId, line: v.line.publicCode, lineRef: v.line.lineRef || "", dest: v.destinationName || "",
+    lat: v.location.latitude, lon: v.location.longitude,
+    bearing: typeof v.bearing === "number" ? v.bearing : null, status: v.vehicleStatus || null,
+    sj: v.serviceJourney?.id || null, updated: Date.parse(v.lastUpdated) || Date.now()
+  }));
+}
+export async function fetchVehicles(fetchImpl = fetch) {
+  const q = `{ vehicles(codespaceId: "SKY") { vehicleId destinationName bearing lastUpdated vehicleStatus
+    serviceJourney { id } line { lineRef publicCode } location { latitude longitude } } }`;
+  return parseVehicles(await gql(VEHICLES_URL, q, {}, fetchImpl));
+}
+
+// Route variants of a line. Variants with under 15 % of the busiest variant's trips are detours.
+export function parsePatterns(lineJson) {
+  const line = lineJson?.data?.line;
+  const pats = (line?.journeyPatterns || []).filter(p => (p.quays || []).length > 1);
+  const trips = p => Array.isArray(p.serviceJourneys) ? p.serviceJourneys.length : null;
+  const most = Math.max(1, ...pats.map(p => trips(p) ?? 0));
+  return pats.filter(p => trips(p) == null || trips(p) >= most * 0.15).map(p => {
+    const quays = p.quays.filter(q => q.latitude != null).map(q => ({
+      id: q.id, stopPlaceId: q.stopPlace?.id || q.id, name: q.stopPlace?.name || q.name, lat: q.latitude, lon: q.longitude, d: 0 }));
+    let shape = p.pointsOnLink?.points ? decodePolyline(p.pointsOnLink.points) : [];
+    if (shape.length < 2) shape = quays.map(q => ({ lat: q.lat, lon: q.lon }));
+    const xy = shape.map(toXY), cum = cumulative(xy);
+    let prev = 0;
+    for (const q of quays) { q.d = Math.max(prev, project(q, xy, cum).d); prev = q.d; }
+    return { id: p.id, line: line.publicCode, direction: p.directionType || "", trips: trips(p), quays, xy, cum };
+  });
+}
+export async function fetchPatterns(lineRef, fetchImpl = fetch) {
+  const q = `query($id: ID!) { line(id: $id) { publicCode journeyPatterns { id directionType
+    quays { id name latitude longitude stopPlace { id name } } pointsOnLink { points } serviceJourneys { id } } } }`;
+  return parsePatterns(await gql(JOURNEY_URL, q, { id: lineRef }, fetchImpl));
+}
+
+export function parseBusStops(json) {
+  return (json?.data?.stopPlacesByBbox || [])
+    .filter(s => (s.transportMode || []).includes("bus") && s.latitude != null)
+    .map(s => ({ id: s.id, name: s.name, lat: s.latitude, lon: s.longitude }));
+}
+export async function fetchBusStops(bbox = BERGEN_BBOX, fetchImpl = fetch) {
+  const q = `{ stopPlacesByBbox(minimumLatitude: ${bbox.minLat}, minimumLongitude: ${bbox.minLon}, maximumLatitude: ${bbox.maxLat}, maximumLongitude: ${bbox.maxLon}) { id name latitude longitude transportMode } }`;
+  return parseBusStops(await gql(JOURNEY_URL, q, {}, fetchImpl));
+}
+
+// Well-known places: only those with a Wikidata entry
+export function parseLandmarks(json) {
+  return (json?.elements || []).filter(e => e.tags?.name && e.tags?.wikidata).map(e => ({
+    id: `osm:${e.type}:${e.id}`, name: e.tags.name, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon
+  })).filter(l => l.lat != null && l.lon != null);
+}
+export async function fetchLandmarks(bbox = BERGEN_BBOX, fetchImpl = fetch) {
+  const b = `${bbox.minLat},${bbox.minLon},${bbox.maxLat},${bbox.maxLon}`;
+  const q = `[out:json][timeout:30];(nwr["wikidata"]["tourism"~"attraction|museum|viewpoint|artwork"](${b});nwr["wikidata"]["historic"](${b}););out center 400;`;
+  const res = await fetchImpl(OVERPASS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return parseLandmarks(await res.json());
+}
+
+// How many lines serve each stop place (for card rarity)
+export function parseStopLineCounts(json) {
+  const out = {};
+  for (const s of json?.data?.stopPlaces || []) out[s.id] = new Set((s.quays || []).flatMap(q => (q.lines || []).map(l => l.id))).size;
+  return out;
+}
+export async function fetchStopLineCounts(ids, fetchImpl = fetch) {
+  if (!ids.length) return {};
+  const q = `query($ids: [String]!) { stopPlaces(ids: $ids) { id quays { lines { id } } } }`;
+  return parseStopLineCounts(await gql(JOURNEY_URL, q, { ids }, fetchImpl));
+}

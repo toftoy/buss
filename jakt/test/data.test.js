@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts } from "../data.js";
+
+const veh = (id, status, updated, extra = {}) => ({
+  vehicleId: id, vehicleStatus: status, lastUpdated: updated, destinationName: "Åsane terminal", bearing: 10,
+  serviceJourney: { id: "SJ" + id + status }, line: { lineRef: "SKY:Line:27", publicCode: "27" },
+  location: { latitude: 60.39, longitude: 5.33 }, ...extra
+});
+
+test("parseVehicles keeps the entry that applies now when a bus has several", () => {
+  const json = { data: { vehicles: [
+    veh("A", "COMPLETED", "2026-12-09T15:00:00Z", { destinationName: "Haukeland sjukehus" }),
+    veh("A", "IN_PROGRESS", "2026-12-09T14:59:00Z"),
+    veh("B", "AT_ORIGIN", "2026-12-09T15:00:00Z"),
+    veh("B", "COMPLETED", "2026-12-09T15:01:00Z"),
+    veh("C", "IN_PROGRESS", "2026-12-09T15:00:00Z"),
+    veh("C", "IN_PROGRESS", "2026-12-09T15:00:30Z", { destinationName: "Newer" }),
+    { vehicleId: "D", line: { publicCode: "3" }, location: null }
+  ] } };
+  const out = parseVehicles(json);
+  const byId = Object.fromEntries(out.map(v => [v.vehicleId, v]));
+  assert.deepEqual(Object.keys(byId).sort(), ["A", "B", "C"]);
+  assert.equal(byId.A.status, "IN_PROGRESS");
+  assert.equal(byId.A.dest, "Åsane terminal");
+  assert.equal(byId.B.status, "AT_ORIGIN");
+  assert.equal(byId.C.dest, "Newer");
+  assert.equal(byId.A.line, "27");
+  assert.equal(byId.A.lat, 60.39);
+  assert.equal(typeof byId.A.updated, "number");
+});
+
+test("parsePatterns builds distances along and drops rare detours", () => {
+  const q = (id, sp, name, lat, lon) => ({ id, name, latitude: lat, longitude: lon, stopPlace: { id: sp, name } });
+  const quays = [q("Q1", "S1", "A", 60.39, 5.33), q("Q2", "S2", "B", 60.40, 5.33), q("Q3", "S3", "C", 60.41, 5.33)];
+  const line = { data: { line: { publicCode: "27", journeyPatterns: [
+    { id: "P1", directionType: "outbound", quays, pointsOnLink: null, serviceJourneys: Array(40).fill({ id: "x" }) },
+    { id: "P2", directionType: "outbound", quays: quays.slice(0, 2), pointsOnLink: null, serviceJourneys: [{ id: "y" }] }
+  ] } } };
+  const pats = parsePatterns(line);
+  assert.equal(pats.length, 1);
+  const p = pats[0];
+  assert.equal(p.line, "27");
+  assert.equal(p.trips, 40);
+  assert.deepEqual(p.quays.map(x => x.stopPlaceId), ["S1", "S2", "S3"]);
+  assert.equal(p.quays[0].d, 0);
+  assert.ok(Math.abs(p.quays[1].d - 1105) < 15 && Math.abs(p.quays[2].d - 2211) < 25, JSON.stringify(p.quays.map(x => x.d)));
+  assert.equal(p.xy.length, 3);
+});
+
+test("parseBusStops, parseLandmarks, parseStopLineCounts", () => {
+  assert.deepEqual(parseBusStops({ data: { stopPlacesByBbox: [
+    { id: "NSR:StopPlace:1", name: "Torget", latitude: 60.395, longitude: 5.3245, transportMode: ["bus"] },
+    { id: "NSR:StopPlace:2", name: "Byparken", latitude: 60.392, longitude: 5.325, transportMode: ["tram"] }
+  ] } }), [{ id: "NSR:StopPlace:1", name: "Torget", lat: 60.395, lon: 5.3245 }]);
+  assert.deepEqual(parseLandmarks({ elements: [
+    { type: "node", id: 1, lat: 60.397, lon: 5.324, tags: { name: "Bryggen", wikidata: "Q1" } },
+    { type: "way", id: 2, center: { lat: 60.396, lon: 5.328 }, tags: { name: "Fløibanen", wikidata: "Q2" } },
+    { type: "node", id: 3, lat: 60.3, lon: 5.3, tags: { wikidata: "Q3" } }
+  ] }), [
+    { id: "osm:node:1", name: "Bryggen", lat: 60.397, lon: 5.324 },
+    { id: "osm:way:2", name: "Fløibanen", lat: 60.396, lon: 5.328 }
+  ]);
+  assert.deepEqual(parseStopLineCounts({ data: { stopPlaces: [
+    { id: "S1", quays: [{ lines: [{ id: "L1" }, { id: "L2" }] }, { lines: [{ id: "L2" }, { id: "L3" }] }] },
+    { id: "S2", quays: [{ lines: [] }] }
+  ] } }), { S1: 3, S2: 0 });
+});
