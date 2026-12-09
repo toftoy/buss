@@ -62,6 +62,8 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .rm { font: 600 15px/1 var(--body); border: 2px solid var(--c); border-left: 0; color: var(--c); background: transparent; border-radius: 0 6px 6px 0; padding: 0 8px; cursor: pointer; }
 .rm:hover { background: color-mix(in srgb, var(--c) 15%, transparent); }
 .add { display: flex; gap: 6px; margin-top: 8px; }
+.region { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.region select { flex: 1; min-width: 0; font: 14px var(--body); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
 .add input { flex: 1; min-width: 0; font: 14px var(--body); padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
 .add button, .linkbtn { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); padding: 7px 12px; cursor: pointer; }
 .linkbtn { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; font-weight: 500; font-size: 12px; }
@@ -110,6 +112,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .delay { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .delay.late { color: var(--late); } .delay.early { color: var(--early); } .delay.ok { color: var(--accent); }
 .empty { color: var(--muted); font-size: 13px; padding: 12px 4px; border-top: 1px solid var(--line); }
+#list li.empty { display: block; cursor: default; }
 .foot { font-size: 11px; color: var(--muted); }
 .foot a { color: inherit; }
 
@@ -217,6 +220,9 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
     <button id="view3d" aria-pressed="false">3D</button>
   </div>
   <div>
+    <label class="region">Område <select id="region"></select></label>
+  </div>
+  <div>
     <div class="section-label">Mine linjer</div>
     <div class="chips" id="chips" style="margin-top:6px"></div>
     <form class="add" id="addForm" autocomplete="off">
@@ -234,7 +240,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
   <ul class="deps" id="deps"><li class="alerts-none">Henter avganger …</li></ul>
   <div class="section-label" id="listLabel">På veien nå</div>
   <ul id="list"></ul>
-  <div class="foot"><a href="jakt.html">Bussjakt (spill, beta)</a> · Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (Skyss) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
+  <div class="foot"><a href="jakt.html">Bussjakt (spill, beta)</a> · Data: <a href="https://developer.entur.org/" target="_blank" rel="noopener">Entur</a> (<span id="footOp">Skyss</span>) · Kart: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>. Oppdateres hvert 10. sekund. Stiplet buss = trolig i tunnel, posisjonen er anslått.</div>
 </aside>
 <main>
   <aside class="buswin" id="buswin" role="dialog" aria-labelledby="bwTitle" hidden></aside>
@@ -247,9 +253,23 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="regions.js"></script>
 <script>
+// ---------- Area (Entur codespace) ----------
+// Chosen in the panel (bb.region, Skyss by default). A shared link's &region= applies to that page
+// load only and does not change the saved choice. Changing the area reloads the page.
+const REGION = (() => {
+  const byId = id => REGIONS.find(r => r.id === id);
+  let saved = null; try { saved = JSON.parse(localStorage.getItem("bb.region")); } catch {}
+  return byId((new URLSearchParams(location.search).get("region") || "").toUpperCase()) || byId(saved) || byId(DEFAULT_REGION);
+})();
+const CODESPACE = REGION.id, IS_SKY = CODESPACE === "SKY";
+// Saved lines etc. are per area; Skyss keeps the original keys so nothing saved before is lost
+const rk = k => IS_SKY ? k : `${k}.${CODESPACE}`;
+
 // ---------- Settings ----------
-const DEFAULT_LINES = ["12", "19", "26", "27"];
+// Outside Bergen: no favourite lines to start with, and all buses shown (see showAll)
+const DEFAULT_LINES = IS_SKY ? ["12", "19", "26", "27"] : [];
 const MAX_LINES = 8;   // one colour each
 const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
 const JOURNEY_URL = "https://api.entur.io/journey-planner/v3/graphql";
@@ -264,7 +284,7 @@ const STALE_MS = 3 * 60 * 1000;
 const FALLBACK_TUNNELS = [
   { name: "Fløyfjellstunnelen", pts: [[60.3855, 5.3437], [60.4172, 5.3290]], length: 3800, oneway: false, radius: 650, approx: true }
 ];
-let TUNNELS = FALLBACK_TUNNELS;
+let TUNNELS = IS_SKY ? FALLBACK_TUNNELS : [];   // the tunnel data is tuned for Bergen
 const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const TUNNEL_CACHE_KEY = "bb.tunnels.v1", TUNNEL_CACHE_MS = 7 * 24 * 3600 * 1000;
 const TUNNEL_MIN_M = 200, PORTAL_RADIUS = 300;
@@ -276,13 +296,13 @@ const TUNNEL_SPEED = 12.5;        // m/s (~45 km/h) used to estimate progress th
 const TUNNEL_QUIET_S = 40;        // no new position for this long near a portal => probably inside
 const TUNNEL_GRACE_M = 1500;      // after "should have come out" + this distance, stop guessing
 
-const VEHICLES_QUERY_BASIC = `{ vehicles(codespaceId: "SKY") {
+const VEHICLES_QUERY_BASIC = `{ vehicles(codespaceId: "${CODESPACE}") {
   vehicleId destinationName bearing delay lastUpdated
   line { lineRef publicCode lineName }
   location { latitude longitude }
 } }`;
 // Trip status, the trip itself and the bus's own congestion flag (fields from Entur's vehicle API schema)
-const VEHICLES_QUERY_FULL = `{ vehicles(codespaceId: "SKY") {
+const VEHICLES_QUERY_FULL = `{ vehicles(codespaceId: "${CODESPACE}") {
   vehicleId destinationName originName bearing delay lastUpdated
   vehicleStatus inCongestion occupancyStatus
   operator { operatorRef name }
@@ -343,8 +363,8 @@ function bearingOf(a, b) {
 const angleDiff = (a, b) => { const d = Math.abs(((a - b) % 360 + 360) % 360); return d > 180 ? 360 - d : d; };
 const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
 // Local flat projection (metres), good enough within a city.
-const LAT0 = 60.39, KX = Math.cos(rad(LAT0)) * 111320, KY = 110540;
-const xy = p => [(p[1] - 5.33) * KX, (p[0] - LAT0) * KY];
+const [LAT0, LON0] = IS_SKY ? [60.39, 5.33] : REGION.centre, KX = Math.cos(rad(LAT0)) * 111320, KY = 110540;
+const xy = p => [(p[1] - LON0) * KX, (p[0] - LAT0) * KY];
 function decodePolyline(str) {
   const out = []; let i = 0, lat = 0, lon = 0;
   while (i < str.length) {
@@ -376,13 +396,13 @@ const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9æøå]/g, "");
 // ---------- State ----------
 const defaultLines = () => DEFAULT_LINES.map((code, c) => ({ code, c }));
 let myLines = (() => {
-  const saved = store.get("bb.lines", null);
+  const saved = store.get(rk("bb.lines"), null);
   if (!Array.isArray(saved)) return defaultLines();
   return saved.filter(l => l && typeof l.code === "string" && Number.isInteger(l.c) && l.c >= 0 && l.c < MAX_LINES).slice(0, MAX_LINES);
 })();
 const lineCodes = () => myLines.map(l => l.code).sort(byCode);
-let active = new Set((store.get("bb.active", lineCodes()) || []).filter(isMine));
-let showAll = !!store.get("bb.all", false);
+let active = new Set((store.get(rk("bb.active"), lineCodes()) || []).filter(isMine));
+let showAll = !!store.get(rk("bb.all"), !IS_SKY);
 // A shared link (?bussid=…) points at one bus: always show it, and open it once it appears in the feed
 const sharedId = (new URLSearchParams(location.search).get("bussid") || "").trim() || null;
 let sharedState = sharedId ? "waiting" : "done";   // waiting → (missing) → done
@@ -469,6 +489,7 @@ function tunnelsFromOsm(json) {
   return out;
 }
 async function loadTunnels() {
+  if (!IS_SKY) return;   // Overpass query and tunnel names are for the Bergen area only
   const cached = store.get(TUNNEL_CACHE_KEY, null);
   if (cached?.list?.length && Date.now() - cached.t < TUNNEL_CACHE_MS) { setTunnels(cached.list); return; }
   const q = `[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|busway)$"]["tunnel"="yes"](60.15,4.90,60.75,5.70);out geom;`;
@@ -704,7 +725,7 @@ async function loadRoute(code) {
   if (routes.has(code)) return;
   routes.set(code, { loading: true });
   const sample = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef);
-  const id = sample?.line.lineRef || `SKY:Line:${code}`;
+  const id = sample?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const usedQuery = lineQuery;
   try {
     const res = await fetch(JOURNEY_URL, {
@@ -726,7 +747,7 @@ async function loadRoute(code) {
 }
 
 // ---------- Map ----------
-const map = L.map("map", { zoomControl: true }).setView([60.39, 5.33], 12);
+const map = L.map("map", { zoomControl: true }).setView(IS_SKY ? [60.39, 5.33] : REGION.centre, REGION.zoom);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
 const tunnelLayer = L.layerGroup().addTo(map);
 function drawTunnels() {
@@ -1920,10 +1941,10 @@ function renderChips() {
   }
   const others = liveVehicles(Date.now()).filter(v => !isMine(v.line?.publicCode)).length;
   document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
-  document.getElementById("resetLines").hidden = lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
+  document.getElementById("resetLines").hidden = !IS_SKY || lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
 }
 function saveLines() {
-  store.set("bb.lines", myLines); store.set("bb.active", [...active]);
+  store.set(rk("bb.lines"), myLines); store.set(rk("bb.active"), [...active]);
   // Fetch deviation messages again when the set of lines changes
   const k = lineCodes().join();
   if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); loadTimetables(); }
@@ -2108,7 +2129,20 @@ async function poll() {
 
 const showAllEl = document.getElementById("showAll");
 showAllEl.checked = showAll;
-showAllEl.onchange = () => { showAll = showAllEl.checked; store.set("bb.all", showAll); render(); };
+showAllEl.onchange = () => { showAll = showAllEl.checked; store.set(rk("bb.all"), showAll); render(); };
+// Area: saved, then a fresh page load (vehicles, routes, tunnels and lines all belong to one area)
+const regionEl = document.getElementById("region");
+regionEl.innerHTML = REGIONS.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
+regionEl.value = CODESPACE;
+regionEl.onchange = () => { store.set("bb.region", regionEl.value); location.href = location.pathname; };
+if (!IS_SKY) {
+  document.title = document.querySelector("h1").textContent = `Bussene i ${REGION.city}`;
+  document.querySelector(".sub").textContent = `Sanntidsposisjon for bussene i ${REGION.name}`;
+  document.getElementById("footOp").textContent = REGION.name;
+  document.getElementById("map").setAttribute("aria-label", `Kart over ${REGION.city} med busser`);
+  document.getElementById("game").setAttribute("aria-label", `${REGION.city} som spillby med busser`);
+  document.getElementById("map3d").setAttribute("aria-label", `3D-kart over ${REGION.city} med busser`);
+}
 document.getElementById("addForm").onsubmit = e => { e.preventDefault(); const i = document.getElementById("addLine"); addLine(i.value); i.value = ""; };
 document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); document.getElementById("addHint").textContent = ""; saveLines(); render(); };
 // Grey buses on the map get an "add this line" button in their popup
@@ -2143,7 +2177,7 @@ function isCurrent(sit, now) {
 async function loadSituations() {
   const codes = lineCodes();
   if (!codes.length) { alertsByLine = new Map(); alertsLoaded = true; renderAlerts(); renderChips(); return; }
-  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
+  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const query = `{ ${codes.map((c, i) => `l${i}: line(id: ${JSON.stringify(refFor(c))}) { publicCode ${SITUATION_FIELDS} }`).join("\n")} }`;
   try {
     const res = await fetch(JOURNEY_URL, {
@@ -2227,8 +2261,8 @@ function toJourney(code, j) {
 async function loadTimetables() {
   const codes = lineCodes().filter(c => active.has(c));
   if (!codes.length) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); return; }
-  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
-  const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "SKY", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
+  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
+  const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
   try {
     const res = await fetch(VEHICLES_URL, {
       method: "POST",
@@ -2361,10 +2395,10 @@ async function loadExtraEt(code) {
   const cached = extraEt.get(code);
   if (cached && Date.now() - cached.t < TIMETABLES_MS) return;
   extraEt.set(code, { t: Date.now(), journeys: cached?.journeys || [], loading: true });
-  const ref = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `SKY:Line:${code}`;
+  const ref = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   try {
     const res = await fetch(VEHICLES_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
-      body: JSON.stringify({ query: `{ t0: timetables(codespaceId: "SKY", lineRef: ${JSON.stringify(ref)}) { ${TIMETABLE_FIELDS} } }` }) });
+      body: JSON.stringify({ query: `{ t0: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(ref)}) { ${TIMETABLE_FIELDS} } }` }) });
     const json = await res.json();
     extraEt.set(code, { t: Date.now(), journeys: (json.data?.t0 || []).map(j => toJourney(code, j)).filter(Boolean) });
   } catch { extraEt.set(code, { t: Date.now(), journeys: [], error: true }); }
@@ -2462,7 +2496,7 @@ function renderBus(now) {
   const sh = win.querySelector(".share");
   if (sh) sh.onclick = () => shareBus(v);
 }
-function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}`; }
+function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}${IS_SKY ? "" : "&region=" + CODESPACE}`; }
 async function shareBus(v) {
   const url = shareUrl(v), code = v.line?.publicCode ?? "";
   const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}. Følg bussen her:`;

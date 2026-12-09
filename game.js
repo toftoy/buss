@@ -6,7 +6,7 @@
   host.innerHTML = `
     <canvas class="gcv"></canvas>
     <div class="ghud" aria-live="off">
-      <div class="gtitle">BERGEN <span class="gclock"></span></div>
+      <div class="gtitle">${(IS_SKY ? "Bergen" : REGION.city).toUpperCase()} <span class="gclock"></span></div>
       <div class="gstats"></div>
     </div>
     <div class="gcompass" aria-label="Nord er opp mot høyre"><span>N</span></div>
@@ -50,7 +50,7 @@
   const cv = host.querySelector(".gcv"), ctx = cv.getContext("2d");
   const staticCv = document.createElement("canvas"), sctx = staticCv.getContext("2d");
   const TW = 32, TH = 16, LEVEL = 7;           // tile size and building storey height (px at zoom 1)
-  const CENTRE = [60.3950, 5.3245];            // Torget
+  const CENTRE = IS_SKY ? [60.3950, 5.3245] : REGION.centre;   // Torget, or the area's main town
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const GRASS = 0, ROAD = 1, STOP = 2, BUILDING = 3, TREE = 4, ROCK = 5, TUNNEL = 6;
   const LAND = 0, WATER = 1, BEACH = 2;
@@ -172,11 +172,11 @@
   // Coastline ways have land on the left; cells just right of them seed a flood fill of the sea.
   // Lakes are closed natural=water ways. The result is a cell mask, cached per world for a week.
   const WATER_CACHE = "bb.water.v1:", WATER_MS = 7 * 24 * 3600 * 1000;
-  const toLatLon = ([mx, my]) => [my / KY + LAT0, mx / KX + 5.33];
+  const toLatLon = ([mx, my]) => [my / KY + LAT0, mx / KX + LON0];
   function rle(mask) { let out = [], v = mask[0], n = 0; for (const m of mask) { if (m === v) n++; else { out.push(v + ":" + n); v = m; n = 1; } } out.push(v + ":" + n); return out.join(","); }
   function unrle(str, len) { const m = new Uint8Array(len); let i = 0; for (const part of str.split(",")) { const [v, n] = part.split(":").map(Number); m.fill(v, i, i + n); i += n; } return m; }
   async function loadWater(wd) {
-    const key = WATER_CACHE + wd.geomKey;
+    const key = WATER_CACHE + (IS_SKY ? "" : CODESPACE + ":") + wd.geomKey;   // map coordinates are relative to the area
     const cached = store.get(key, null);
     if (cached && Date.now() - cached.t < WATER_MS) { applyWater(wd, unrle(cached.m, wd.W * wd.H)); return; }
     const [s, w] = toLatLon([wd.x0, wd.y1 - wd.H * wd.cell]), [n, e] = toLatLon([wd.x0 + wd.W * wd.cell, wd.y1]);

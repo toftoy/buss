@@ -40,7 +40,7 @@
 
   const map3 = new maplibregl.Map({
     container: host.querySelector(".ml"), style: STYLE,
-    center: [5.3245, 60.3950], zoom: 14.3, pitch: 60, bearing: -25, maxPitch: 78,
+    center: IS_SKY ? [5.3245, 60.3950] : [REGION.centre[1], REGION.centre[0]], zoom: 14.3, pitch: 60, bearing: -25, maxPitch: 78,
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),     // a 3x phone screen costs a lot to fill; 2x looks the same
     attributionControl: { compact: true }
   });

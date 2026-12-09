@@ -239,6 +239,45 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
 });
 async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
 
+t("bus map: Skyss by default; another area from the panel or a link, with its own lines and no tunnel fetch", async ({ page, url }) => {
+  await page.route(/tile\.openstreetmap|fonts\.g|cdnjs|unpkg/, r => r.abort());   // registered first: later routes win
+  await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
+  let overpass = 0; const vq = [];
+  await page.route("**/overpass-api.de/**", r => { overpass++; r.fulfill({ json: { elements: [{ type: "way", id: 1, nodes: [1, 2], tags: { name: "Testtunnelen" },
+    geometry: [{ lat: 60.38, lon: 5.33 }, { lat: 60.39, lon: 5.33 }] }] } }); });
+  await page.route("**/realtime/v2/vehicles/graphql", r => {
+    const cs = JSON.parse(r.request().postData()).query.match(/codespaceId: "(\w+)"/)[1]; vq.push(cs);
+    r.fulfill({ json: { data: { vehicles: [{ vehicleId: cs + "1", destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
+      line: { lineRef: cs + ":Line:5", publicCode: "5" }, location: { latitude: 60, longitude: 8 } }] } } });
+  });
+  await page.route("**/journey-planner/v3/graphql", r => r.fulfill({ json: { data: {} } }));
+  const chips = () => page.$$eval("#chips .chip", l => l.map(c => c.id.slice(5)));
+  const loaded = () => page.waitForFunction(() => /Oppdatert/.test(document.getElementById("status").textContent), null, { timeout: 5000 }).catch(async e => { throw new Error(e.message + " status=" + await page.textContent("#status") + " vq=" + vq); });
+  await page.goto(url + "index.html"); await loaded();
+  assert.deepEqual(await chips(), ["12", "19", "26", "27"]);
+  assert.equal(await page.inputValue("#region"), "SKY");
+  assert.equal(vq.at(-1), "SKY"); assert.equal(overpass, 1, "first load");
+  // A shared link with another area: used for this load only, not saved
+  await page.goto(url + "index.html?bussid=ATB1&region=ATB"); await loaded();
+  assert.equal(vq.at(-1), "ATB"); assert.equal(overpass, 1, "ATB load");
+  assert.deepEqual(await chips(), []);
+  assert.equal(await page.isChecked("#showAll"), true);
+  assert.equal(await page.textContent("h1"), "Bussene i Trondheim");
+  assert.equal(await page.evaluate(() => localStorage.getItem("bb.region")), null);
+  assert.match(await page.evaluate(() => shareUrl({ vehicleId: "ATB1" })), /\?bussid=ATB1&region=ATB$/);
+  // Choosing an area in the panel saves it; Skyss lines come back when switching back
+  await page.goto(url + "index.html"); await loaded();
+  await page.fill("#addLine", "3"); await page.click("#addForm button");
+  await Promise.all([page.waitForNavigation(), page.selectOption("#region", "KOL")]); await loaded();
+  assert.equal(vq.at(-1), "KOL"); assert.deepEqual(await chips(), []);
+  await page.fill("#addLine", "6"); await page.click("#addForm button");
+  await Promise.all([page.waitForNavigation(), page.selectOption("#region", "SKY")]); await loaded();
+  assert.equal(vq.at(-1), "SKY"); assert.deepEqual(await chips(), ["3", "12", "19", "26", "27"]);
+  await page.goto(url + "index.html?region=KOL"); await loaded();
+  assert.deepEqual(await chips(), ["6"]);
+  assert.equal(overpass, 1);   // tunnels: fetched once for Skyss, then cached; never for other areas
+});
+
 t("page: no storage shows a message instead of a blank page", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 60.39 });
   await page.addInitScript(() => { indexedDB.open = () => { throw new Error("blocked"); }; });
