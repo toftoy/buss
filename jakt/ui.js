@@ -1,6 +1,6 @@
 // Screens and wiring for Bussjakt.
 import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, BERGEN_BBOX } from "./data.js";
-import { candidates, startRide, stepRide, endRide, setZen, atTerminus, summarize } from "./ride.js";
+import { candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { openStore } from "./store.js";
 
@@ -9,11 +9,18 @@ const WEEK = 7 * 86400000;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const store = await openStore();
+let store;
+try { store = await openStore(); }
+catch {
+  $("panel").innerHTML = `<p>Spillet får ikke lagret noe i denne nettleseren (privat modus?). Tillat lagring for siden og last den inn på nytt.</p>`;
+  await new Promise(() => {});   // stop here: nothing below works without storage
+}
 let state = (await store.getState()) || emptyState();
 let ride = await store.getActive();
 let patterns = [];          // patterns of the ride's line
 let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null, zenNote = null, inflight = null;
+let hiddenGap = false;      // the page was hidden (app switched, phone locked) since the last recorded sample
+const patternsFor = async r => { try { return await fetchPatterns(r.lineRef || `SKY:Line:${r.line}`); } catch { return []; } };
 
 // ---------- Map ----------
 const map = L.map("map", { zoomControl: false }).setView([60.392, 5.324], 14);
@@ -30,10 +37,10 @@ if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
 }, () => { me = null; }, { enableHighAccuracy: true, maximumAge: 5000 });
 
 // ---------- Daily treasures and landmarks (cached) ----------
-async function treasuresToday() {
+async function treasuresToday(ms = Date.now()) {
   let pool = await store.getCache("stops");
   if (!pool) { try { pool = await fetchBusStops(BERGEN_BBOX); await store.setCache("stops", pool, WEEK); } catch { pool = []; } }
-  return dailyTreasures(dateKey(Date.now()), pool);
+  return dailyTreasures(dateKey(ms), pool);
 }
 async function landmarks() {
   let l = await store.getCache("landmarks");
@@ -55,7 +62,7 @@ function showStart(note = "") {
 async function checkIn() {
   if (!me) { showStart("Spillet trenger posisjonen din for å se hvilken buss du er på. Tillat posisjon for siden og prøv igjen."); return; }
   try { vehicles = await fetchVehicles(); } catch { vehicles = []; }
-  const list = candidates(me, vehicles, myHeading);
+  const list = candidates(me, vehicles, myHeading, Date.now());
   if (!list.length) { showStart("Fant ingen buss innen 80 m. Gå nærmere eller vent til bussen kjører."); return; }
   panel.innerHTML = `<div class="status">Hvilken buss er du på?</div><ul class="sheet">${list.map((c, i) =>
     `<li><button class="btn" data-i="${i}" type="button">${esc(c.vehicle.line)} mot ${esc(c.vehicle.dest)} · ${Math.round(c.distance)} m</button></li>`).join("")}</ul>
@@ -64,14 +71,17 @@ async function checkIn() {
   $("cancel").onclick = () => showStart();
 }
 async function begin(vehicle) {
-  ride = startRide(vehicle, Date.now());
+  ride = startRide(vehicle, Date.now()); hiddenGap = false; patterns = [];
   await store.setActive(ride);
-  try { patterns = await fetchPatterns(vehicle.lineRef || `SKY:Line:${vehicle.line}`); } catch { patterns = []; }
+  const id = ride.id, p = await patternsFor(ride);
+  if (ride?.id !== id) return;   // ended while loading
+  patterns = p;
   keepAwake();
   showRide();
 }
 const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: ["På bussen ✓", "ok"], uncertain: ["Mister bussen litt av syne …", "warn"], paused: ["Venter på sanntid …", "warn"] };
 function showRide() {
+  if (!ride) return;
   const key = lastEvent === "uncertain" || lastEvent === "miss" ? "uncertain" : lastEvent === "paused" ? "paused" : ride.state;
   const [text, cls] = STATUS[key] || STATUS.pending;
   panel.innerHTML = `<div class="status ${cls}">${esc(text)}</div>
@@ -80,25 +90,37 @@ function showRide() {
     ${zenNote ? `<div><b>Mens du var i zen:</b> ${esc(zenNote)}</div>` : ""}
     <p class="muted">Hold siden åpen med skjermen på under turen.</p>`;
   $("zenBtn").onclick = enterZen;
-  $("off").onclick = () => finish(endRide(ride, Date.now(), "manual"));
+  $("off").onclick = () => { if (ride) finish(endRide(ride, Date.now(), "manual")); };
 }
 
 // ---------- Zen mode ----------
 const zen = $("zen");
 let holdTimer = null;
 async function enterZen() {
+  if (!ride) return;
   zenNote = null;
-  ride = setZen(ride, true); await store.setActive(ride);
+  ride = setZen(ride, true);
   zenStart = { samples: ride.samples.length };
+  await store.setActive(ride);
+  if (!ride) return;
   $("zenLine").textContent = `${ride.line} mot ${ride.dest} · zen · +25 %`;
   zen.hidden = false;
 }
 async function leaveZen() {
+  holdTimer = null;
+  if (!ride) return;   // the ride ended during the hold
   zen.hidden = true;
-  ride = setZen(ride, false); await store.setActive(ride);
-  const s = summarize({ ...ride, samples: ride.samples.slice(zenStart?.samples || 0) }, patterns);
-  zenStart = null;
-  zenNote = `${s.segments.length} strekninger, ${s.stops.length} stopp, +25 %`;
+  ride = setZen(ride, false);
+  const from = zenStart?.samples || 0; zenStart = null;
+  await store.setActive(ride);
+  if (!ride) return;
+  // «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +25 %» (only what counted as zen)
+  const s = summarize({ ...ride, samples: ride.samples.slice(from) }, patterns);
+  const stops = s.stops.filter(x => x.zen), ids = new Set(stops.map(x => x.id));
+  const segs = s.segments.filter(x => x.zen).length, cards = stops.filter(x => !state.cards["stop:" + x.id]).length;
+  const found = (await treasuresToday()).filter(t => !state.treasures[t.id] && ids.has(t.stopPlaceId)).length;
+  if (!ride) return;
+  zenNote = `${segs} ${segs === 1 ? "strekning" : "strekninger"}, ${cards} nye kort, ${found} ${found === 1 ? "skatt" : "skatter"}, +25 %`;
   showRide();
 }
 zen.addEventListener("pointerdown", () => { clearTimeout(holdTimer); holdTimer = setTimeout(leaveZen, 2000); });
@@ -108,31 +130,39 @@ for (const ev of ["pointerup", "pointercancel", "pointerleave"]) zen.addEventLis
 function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
 async function pollOnce() {
   if (!ride || ride.state === "ended") return;
+  if (!patterns.length) { const id = ride.id, p = await patternsFor(ride); if (ride?.id === id) patterns = p; }   // failed at check-in: try again
   try { vehicles = await fetchVehicles(); } catch { vehicles = null; }
   if (!ride || ride.state === "ended") return;   // another poll ended the ride while we waited
   const bus = vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
-  const r = stepRide(ride, { now: Date.now(), me, bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
-  ride = r.ride; lastEvent = r.event;
+  // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
+  const gap = hiddenGap && ride.zen, before = ride.samples.length;
+  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me, bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
+  ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
+  if (ride.samples.length > before) hiddenGap = false;
   if (bus) busMarker.setLatLng([bus.lat, bus.lon]).addTo(map);
   await store.setActive(ride);
+  if (!ride) return;   // «Gå av» while saving
   if (ride.state === "ended") return finish(ride);
   if (zen.hidden) showRide();
 }
 async function finish(ended) {
-  zenNote = null;
+  clearTimeout(holdTimer); holdTimer = null;
+  zenNote = null; zenStart = null; hiddenGap = false;
   ride = null; zen.hidden = true; await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
-  const summary = summarize(ended, patterns);
+  const pats = patterns.length ? patterns : await patternsFor(ended);   // last try if route data never came
+  const summary = summarize(ended, pats);
   const newIds = summary.stops.map(s => s.id).filter(id => !state.cards["stop:" + id]);
   let counts = {}; try { counts = await fetchStopLineCounts(newIds); } catch {}
   const rarity = Object.fromEntries(Object.entries(counts).map(([id, n]) => [id, rarityFromLineCount(n)]));
-  const lineStops = Object.fromEntries(patterns.map(p => [p.line, p.quays.map(q => q.stopPlaceId)]));
-  const res = applyRide(state, summary, { landmarks: await landmarks(), treasures: await treasuresToday(), rarity, lineStops });
+  const lineStops = Object.fromEntries(pats.map(p => [p.line, p.quays.map(q => q.stopPlaceId)]));
+  const res = applyRide(state, summary, { landmarks: await landmarks(), treasures: await treasuresToday(ended.endedAt), rarity, lineStops });
   state = res.state;
-  await store.saveState(state); await store.addRide({ ...summary, path: undefined });
+  const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
+  await store.saveState(state); await store.addRide(stored);
   renderHeader(); drawTreasures(); drawStretches();
-  const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av." }[ended.endReason] || "";
+  const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
     : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}` : `Nivå ${e.level}!`;
   panel.innerHTML = `<div class="status ok">Turen er ferdig</div><div class="muted">${esc(reason)}</div>
@@ -144,7 +174,11 @@ async function finish(ended) {
 // ---------- Wake lock ----------
 async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { wakeLock = null; } }
 function releaseAwake() { wakeLock?.release?.(); wakeLock = null; }
-document.addEventListener("visibilitychange", () => { if (!document.hidden && ride) { keepAwake(); poll(); } });
+document.addEventListener("visibilitychange", () => {
+  if (!ride) return;
+  if (document.hidden) { hiddenGap = true; return; }   // the ride pauses; no zen bonus for this part
+  keepAwake(); poll();
+});
 
 // ---------- Header ----------
 function renderHeader() {
@@ -205,10 +239,12 @@ $("openCollection").onclick = openCollection;
 
 // ---------- Start ----------
 renderHeader(); drawTreasures(); drawStretches();
-if (ride && ride.state !== "ended") {
+const expired = ride && ride.state !== "ended" ? expireIfStale(ride, Date.now()) : null;
+if (expired?.state === "ended") finish(expired);   // left for over 10 min: score it as it was, then clear
+else if (ride && ride.state !== "ended") {
   if (ride.zen) { ride = setZen(ride, false); await store.setActive(ride); }   // overlay is not showing after a reload
-  try { patterns = await fetchPatterns(`SKY:Line:${ride.line}`); } catch { patterns = []; }
+  patterns = await patternsFor(ride);
   keepAwake(); showRide();
 } else showStart();
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
-window.__jakt = { poll, state: () => state, ride: () => ride };
+window.__jakt = { poll, state: () => state, ride: () => ride, store };

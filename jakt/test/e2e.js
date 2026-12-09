@@ -33,7 +33,7 @@ import { readFile } from "node:fs/promises";
 const LEAFLET = ROOT + "node_modules/leaflet/dist/";
 const stops = [0, 1, 2, 3, 4].map(i => ({ id: "Q" + i, name: "Stopp " + i, latitude: 60.39 + i * 0.0045, longitude: 5.33, stopPlace: { id: "NSR:StopPlace:" + i, name: "Stopp " + i } }));
 const lineJson = { data: { line: { publicCode: "27", journeyPatterns: [{ id: "P", directionType: "outbound", quays: stops, pointsOnLink: null, serviceJourneys: [{ id: "a" }] }] } } };
-async function setupPage({ page, context, url }, { busLat }) {
+async function setupPage({ page, context, url }, { busLat, failPatterns = 0 }) {
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
   await page.route(/tile\.openstreetmap|fonts\.g/, r => r.abort());
@@ -45,6 +45,7 @@ async function setupPage({ page, context, url }, { busLat }) {
     const q = JSON.parse(r.request().postData()).query;
     if (q.includes("stopPlacesByBbox")) return r.fulfill({ json: { data: { stopPlacesByBbox: stops.map(s => ({ id: s.stopPlace.id, name: s.name, latitude: s.latitude, longitude: s.longitude, transportMode: ["bus"] })) } } });
     if (q.includes("stopPlaces(")) return r.fulfill({ json: { data: { stopPlaces: stops.map(s => ({ id: s.stopPlace.id, quays: [{ lines: [{ id: "L" }] }] })) } } });
+    if (failPatterns > 0) { failPatterns--; return r.fulfill({ status: 503, body: "busy" }); }
     return r.fulfill({ json: lineJson });
   });
   await context.grantPermissions(["geolocation"]);
@@ -69,8 +70,15 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   assert.ok(await page.getByText("· zen ·").isVisible());
   await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
   await page.getByText("Mens du var i zen:").waitFor();
+  // spec: «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +25 %»
+  await page.getByText(/^Mens du var i zen: \d+ strekning(er)?, \d+ nye kort, \d+ skatt(er)?, \+25 %$/).waitFor();
   await page.getByRole("button", { name: "Gå av" }).click();
   await page.getByText("Turen er ferdig").waitFor();
+  // privacy (R7): the GPS track is never stored
+  const stored = await page.evaluate(() => window.__jakt.store.listRides());
+  assert.equal(stored.length, 1);
+  assert.ok(stored.every(r => !("path" in r)), "stored ride has no path: " + Object.keys(stored[0]));
+  assert.ok(stored[0].stops.length > 0);
   const st = await page.evaluate(() => window.__jakt.state());
   assert.ok(st.rides === 1 && st.xp > 0, JSON.stringify(st));
   assert.ok(Object.keys(st.cards).some(k => k.startsWith("stop:")));
@@ -122,6 +130,94 @@ t("page: collection shows cards, treasures, stretches and badges after a ride", 
   assert.ok(await page.getByText(/ved Stopp \d/).count() >= 1);
   await page.getByRole("button", { name: "Lukk" }).click();
   assert.ok(await page.evaluate(() => document.querySelectorAll(".stretch").length) >= 1, "stretches drawn on the map");
+});
+
+// Ride along with the bus for n polls, 10 s apart (state in `pos`, shared with the bus feed)
+async function rideAlong({ page, context }, pos, n) {
+  for (let i = 0; i < n; i++) { pos.lat += 0.0005; await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301 }); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
+}
+async function checkInAndConfirm(env, pos, opts = {}) {
+  const { page, context, url } = env;
+  await setupPage(env, { busLat: () => pos.lat, ...opts });
+  await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301 });
+  await page.clock.install();
+  await page.goto(url + "jakt.html?poll=10000");
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("27 mot Stopp 4").click();
+  await page.getByText("Bekrefter at du er på bussen").waitFor();
+  await rideAlong(env, pos, 4);
+  await page.getByText("På bussen ✓").waitFor();
+}
+const setHidden = (page, hidden) => page.evaluate(h => {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => h ? "hidden" : "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+}, hidden);
+
+t("page: holding the zen screen while the ride ends leaves no broken active ride (finding 4)", async env => {
+  const { page, context } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos);
+  await page.getByRole("button", { name: "Zen-modus" }).click();
+  await page.getByText("27 mot Stopp 4 · zen · +25 %").waitFor();
+  await page.mouse.move(200, 300); await page.mouse.down();
+  // the player walks away while the bus drives on: three misses end the ride during the hold
+  await context.setGeolocation({ latitude: pos.lat - 0.02, longitude: 5.3301 });
+  for (let i = 0; i < 3; i++) { pos.lat += 0.0005; await page.evaluate(() => window.__jakt.poll()); }
+  await page.getByText("Turen er ferdig").waitFor();
+  await page.clock.runFor(2100); await page.mouse.up();
+  await page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+  assert.equal(await page.evaluate(() => window.__jakt.store.getActive()), null);
+  assert.equal(await page.evaluate(() => window.__jakt.ride()), null);
+  assert.ok(await page.getByText("Turen er ferdig").isVisible());
+});
+
+t("page: a ride left for over 10 min is ended and scored on reopen, not resumed (finding 5)", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos);
+  await rideAlong(env, pos, 12);
+  await page.evaluate(async () => { const s = window.__jakt.store, r = await s.getActive(); r.lastStepAt -= 3600000; await s.setActive(r); });
+  await page.reload();
+  await page.getByText("Turen er ferdig").waitFor();
+  await page.getByText("Siden var lukket for lenge").waitFor();
+  assert.equal(await page.evaluate(() => window.__jakt.store.getActive()), null);
+  const [stored] = await page.evaluate(() => window.__jakt.store.listRides());
+  assert.ok(stored.stops.length > 0);
+  assert.equal((await page.evaluate(() => window.__jakt.state())).rides, 1);
+});
+
+t("page: time with the page hidden gives no zen bonus (finding 6)", async env => {
+  const { page, context } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos);                       // at 60.3925
+  await page.getByRole("button", { name: "Zen-modus" }).click();
+  await rideAlong(env, pos, 8);                            // to 60.3965, passing Stopp 1 in zen
+  await setHidden(page, true);
+  pos.lat = 60.4005; await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301 });   // Stopp 2 passed while locked
+  await page.clock.runFor(40000);
+  await setHidden(page, false);
+  await page.evaluate(() => window.__jakt.poll());
+  await rideAlong(env, pos, 8);                            // to 60.4045, passing Stopp 3 in zen
+  await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  const [stored] = await page.evaluate(() => window.__jakt.store.listRides());
+  const zenOf = Object.fromEntries(stored.stops.map(s => [s.name, s.zen]));
+  assert.deepEqual([zenOf["Stopp 1"], zenOf["Stopp 2"], zenOf["Stopp 3"]], [true, false, true], JSON.stringify(zenOf));
+});
+
+t("page: route data that fails at check-in is fetched again (finding 7)", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos, { failPatterns: 1 });
+  await rideAlong(env, pos, 16);
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  assert.ok(Object.keys((await page.evaluate(() => window.__jakt.state())).cards).some(k => k.startsWith("stop:")));
+});
+
+t("page: no storage shows a message instead of a blank page", async ({ page, context, url }) => {
+  await setupPage({ page, context, url }, { busLat: () => 60.39 });
+  await page.addInitScript(() => { indexedDB.open = () => { throw new Error("blocked"); }; });
+  await page.goto(url + "jakt.html");
+  await page.getByText("Spillet får ikke lagret").waitFor();
 });
 
 const srv = await serve(ROOT), browser = await chromium.launch();
