@@ -1,7 +1,7 @@
 // Screens and wiring for Bussjakt.
 import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, BERGEN_BBOX } from "./data.js";
 import { candidates, startRide, stepRide, endRide, setZen, atTerminus, summarize } from "./ride.js";
-import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName } from "./game.js";
+import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { openStore } from "./store.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
@@ -131,7 +131,7 @@ async function finish(ended) {
   const res = applyRide(state, summary, { landmarks: await landmarks(), treasures: await treasuresToday(), rarity, lineStops });
   state = res.state;
   await store.saveState(state); await store.addRide({ ...summary, path: undefined });
-  renderHeader(); drawTreasures();
+  renderHeader(); drawTreasures(); drawStretches();
   const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
     : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}` : `Nivå ${e.level}!`;
@@ -153,8 +153,58 @@ function renderHeader() {
   $("xp").style.width = `${Math.round(100 * (state.xp - lo) / (hi - lo))}%`;
 }
 
+// ---------- Stretches on the map ----------
+const stretchLayer = L.layerGroup().addTo(map);
+async function drawStretches() {
+  stretchLayer.clearLayers();
+  const now = Date.now(), seen = new Set();
+  for (const r of await store.listRides()) for (const sg of r.segments) {
+    if (seen.has(sg.key)) continue; seen.add(sg.key);
+    const a = r.stops.find(s => s.id === sg.a), b = r.stops.find(s => s.id === sg.b);
+    if (!a || !b) continue;
+    const n = strength(state, sg.key, now);
+    L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: "#1f7a4d", weight: 3 + Math.min(6, n), opacity: n ? 0.85 : 0.25, className: "stretch" }).addTo(stretchLayer);
+  }
+}
+
+// ---------- Collection ----------
+async function openCollection() {
+  const el = document.createElement("div"); el.id = "collection";
+  el.innerHTML = `<header><h1>Samling</h1><button class="btn" id="closeColl" type="button">Lukk</button></header>
+    <div class="tabs" role="tablist">${["Kort", "Skatter", "Strekninger", "Merker"].map((t, i) => `<button role="tab" type="button" aria-selected="${i === 0}" data-t="${t}">${t}</button>`).join("")}</div>
+    <div class="coll" id="coll"></div>`;
+  document.body.appendChild(el);
+  $("closeColl").onclick = () => el.remove();
+  const tabs = el.querySelectorAll("[role=tab]");
+  const show = async t => {
+    tabs.forEach(b => b.setAttribute("aria-selected", b.dataset.t === t));
+    const now = Date.now(), coll = $("coll");
+    const empty = msg => `<p class="muted">${esc(msg)}</p>`;
+    if (t === "Kort") {
+      const cards = Object.entries(state.cards).sort((a, b) => b[1].at - a[1].at);
+      const rName = { rare: "Sjelden", uncommon: "Uvanlig", common: "Vanlig" };
+      coll.innerHTML = cards.length ? cards.map(([, c]) => `<div class="card"><span>${esc(c.name)}${c.type === "landmark" ? " · landemerke" : ""}</span><span class="r ${c.rarity}">${rName[c.rarity] || ""}</span></div>`).join("") : empty("Ingen kort ennå. Ta en tur!");
+    } else if (t === "Skatter") {
+      const list = await treasuresToday();
+      coll.innerHTML = list.length ? list.map(x => `<div class="card"><span>${esc(x.item)} ved ${esc(x.name)}</span><span class="r ${state.treasures[x.id] ? "uncommon" : "common"}">${state.treasures[x.id] ? "funnet" : "ikke funnet"}</span></div>`).join("") : empty("Ingen skatter funnet i dag.");
+    } else if (t === "Strekninger") {
+      const names = new Map(); for (const r of await store.listRides()) for (const s of r.stops) names.set(s.id, s.name);
+      const rows = Object.keys(state.segments).map(k => { const i = k.indexOf(":"), line = k.slice(0, i), pair = k.slice(i + 1); const [a, b] = pair.split("~"); return { line, a: names.get(a) || a, b: names.get(b) || b, n: strength(state, k, now) }; })
+        .sort((x, y) => y.n - x.n);
+      coll.innerHTML = rows.length ? rows.map(r => `<div class="card"><span>${esc(r.line)}: ${esc(r.a)} – ${esc(r.b)} · ${r.n} turer siste 14 dager</span></div>`).join("") : empty("Ingen strekninger ennå.");
+    } else {
+      const got = Object.keys(state.badges);
+      coll.innerHTML = got.length ? got.map(id => `<div class="card"><span>${esc(badgeName(id))}</span></div>`).join("")
+        + `<p class="muted">Ikke tatt ennå: ${Object.keys(BADGES).filter(id => !state.badges[id]).map(id => esc(BADGES[id])).join(", ")}</p>` : empty("Ingen merker ennå.");
+    }
+  };
+  tabs.forEach(b => b.onclick = () => show(b.dataset.t));
+  show("Kort");
+}
+$("openCollection").onclick = openCollection;
+
 // ---------- Start ----------
-renderHeader(); drawTreasures();
+renderHeader(); drawTreasures(); drawStretches();
 if (ride && ride.state !== "ended") {
   if (ride.zen) { ride = setZen(ride, false); await store.setActive(ride); }   // overlay is not showing after a reload
   try { patterns = await fetchPatterns(`SKY:Line:${ride.line}`); } catch { patterns = []; }

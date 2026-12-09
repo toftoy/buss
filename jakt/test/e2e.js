@@ -100,6 +100,30 @@ t("page: no bus nearby shows the hint", async ({ page, context, url }) => {
   await page.getByText("Fant ingen buss innen 80 m.").waitFor();
 });
 
+t("page: collection shows cards, treasures, stretches and badges after a ride", async ({ page, context, url }) => {
+  let lat = 60.3905;
+  await setupPage({ page, context, url }, { busLat: () => lat });
+  await context.setGeolocation({ latitude: lat, longitude: 5.3301 });
+  await page.clock.install();
+  await page.goto(url + "jakt.html?poll=10000");
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("27 mot Stopp 4").click();
+  for (let i = 0; i < 20; i++) { lat += 0.0005; await context.setGeolocation({ latitude: lat, longitude: 5.3301 }); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  await page.getByRole("button", { name: "Samling" }).click();
+  await page.getByRole("tab", { name: "Kort" }).click();
+  await page.getByText("Stopp 2").first().waitFor();
+  await page.getByRole("tab", { name: "Strekninger" }).click();
+  await page.getByText(/27: Stopp \d – Stopp \d · 1 turer siste 14 dager/).first().waitFor();
+  await page.getByRole("tab", { name: "Merker" }).click();
+  await page.getByText("Første tur", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Skatter" }).click();
+  assert.ok(await page.getByText(/ved Stopp \d/).count() >= 1);
+  await page.getByRole("button", { name: "Lukk" }).click();
+  assert.ok(await page.evaluate(() => document.querySelectorAll(".stretch").length) >= 1, "stretches drawn on the map");
+});
+
 const srv = await serve(ROOT), browser = await chromium.launch();
 let failed = 0;
 for (const { name, fn } of tests) {
