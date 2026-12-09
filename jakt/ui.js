@@ -1,8 +1,9 @@
 // Screens and wiring for Bussjakt.
-import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, BERGEN_BBOX } from "./data.js";
+import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts } from "./data.js";
 import { candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { openStore } from "./store.js";
+import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox } from "./region.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -20,10 +21,22 @@ let ride = await store.getActive();
 let patterns = [];          // patterns of the ride's line
 let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null, zenNote = null, inflight = null;
 let hiddenGap = false;      // the page was hidden (app switched, phone locked) since the last recorded sample
-const patternsFor = async r => { try { return await fetchPatterns(r.lineRef || `SKY:Line:${r.line}`); } catch { return []; } };
+
+// ---------- Area (Entur codespace) ----------
+// Automatic from the first GPS fix (nearest area centre within 150 km, else Skyss), or the
+// player's own choice from the start screen (kept in localStorage).
+const REGION_KEY = "jakt.region";
+const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+let regionChoice = REGIONS.some(r => r.id === lsGet(REGION_KEY)) ? lsGet(REGION_KEY) : "auto";
+let autoRegion = null;
+const region = () => regionChoice !== "auto" ? regionById(regionChoice) : autoRegion || regionById(DEFAULT_REGION);
+// During a ride, the ride's own line decides (also right after a reload, before GPS is back)
+const codespace = () => { const cs = (ride?.lineRef || "").split(":")[0]; return /^[A-Z]{3}$/.test(cs) ? cs : region().id; };
+const patternsFor = async r => { try { return await fetchPatterns(r.lineRef || `${codespace()}:Line:${r.line}`); } catch { return []; } };
 
 // ---------- Map ----------
-const map = L.map("map", { zoomControl: false }).setView([60.392, 5.324], 14);
+const map = L.map("map", { zoomControl: false }).setView(region().centre, 14);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
 const meMarker = L.circleMarker([0, 0], { radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb", fillOpacity: 1 });
 const busMarker = L.circleMarker([0, 0], { radius: 10, color: "#fff", weight: 3, fillColor: "#1f7a4d", fillOpacity: 1 });
@@ -53,34 +66,65 @@ if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
   me = next; meMarker.setLatLng([me.lat, me.lon]).addTo(map);
   document.getElementById("locate")?.classList.add("on");
   if (!centredOnce || wantCentre) { centredOnce = true; wantCentre = false; centreOnMe(); }
+  if (!autoRegion) { autoRegion = nearestRegion(me) || regionById(DEFAULT_REGION); refreshRegionPicker(); }
+  if (cellKey(cellOf(me)) !== drawnCell) drawTreasures();   // first fix, or moved into another grid cell
 }, () => { me = null; }, { enableHighAccuracy: true, maximumAge: 5000 });
 
-// ---------- Daily treasures and landmarks (cached) ----------
-async function treasuresToday(ms = Date.now()) {
-  let pool = await store.getCache("stops");
-  if (!pool) { try { pool = await fetchBusStops(BERGEN_BBOX); await store.setCache("stops", pool, WEEK); } catch { pool = []; } }
-  return dailyTreasures(dateKey(ms), pool);
+// ---------- Daily treasures and landmarks (cached per grid cell) ----------
+// Only the cell around the player is fetched (cell + ~6 km, cached a week), never a whole region.
+// pts: [where the player is, ...other points of the ride]. The first cell is fetched if missing;
+// the others only count when they are cached already (the player was there, so saw them).
+async function perCell(kind, fetcher, pts) {
+  const seen = new Set(), out = [];
+  for (const [n, p] of pts.filter(Boolean).entries()) {
+    const c = cellOf(p), key = `${kind}:${cellKey(c)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let v = await store.getCache(key);
+    if (!v && n === 0) { try { v = await fetcher(cellBox(c)); await store.setCache(key, v, WEEK); } catch { v = null; } }
+    if (v) out.push(v);
+  }
+  return out;
 }
-async function landmarks() {
-  let l = await store.getCache("landmarks");
-  if (!l) { try { l = await fetchLandmarks(BERGEN_BBOX); await store.setCache("landmarks", l, WEEK); } catch { l = []; } }
-  return l;
+const uniqueById = list => [...new Map(list.map(x => [x.id, x])).values()];
+async function treasuresAt(pts, ms = Date.now()) {
+  return uniqueById((await perCell("stops", fetchBusStops, pts)).flatMap(pool => dailyTreasures(dateKey(ms), pool)));
 }
+async function landmarksAt(pts) {
+  return uniqueById((await perCell("landmarks", fetchLandmarks, pts)).flat());
+}
+let drawnCell = null;
 async function drawTreasures() {
+  if (!me) return;   // wait for GPS: the treasures are around the player
+  drawnCell = cellKey(cellOf(me));
+  const list = await treasuresAt([me]);
   treasureLayer.clearLayers();
-  for (const t of await treasuresToday()) if (!state.treasures[t.id])
+  for (const t of list) if (!state.treasures[t.id])
     L.circleMarker([t.lat, t.lon], { radius: 6, color: "#c08a1a", weight: 2, fillColor: "#ffd166", fillOpacity: 1 }).bindTooltip(`${t.item} ved ${t.name}`).addTo(treasureLayer);
 }
 
 // ---------- Panel screens ----------
 const panel = $("panel");
 function showStart(note = "") {
-  panel.innerHTML = `${note ? `<p class="muted">${esc(note)}</p>` : ""}<button class="big" id="checkin" type="button">Jeg er på bussen</button>`;
+  panel.innerHTML = `${note ? `<p class="muted">${esc(note)}</p>` : ""}<button class="big" id="checkin" type="button">Jeg er på bussen</button>
+    <label class="muted regionpick">Område <select id="region"></select></label>`;
   $("checkin").onclick = checkIn;
+  refreshRegionPicker();
+  $("region").onchange = e => {
+    regionChoice = e.target.value; lsSet(REGION_KEY, regionChoice === "auto" ? "" : regionChoice);
+    if (!me) map.setView(region().centre, map.getZoom());
+  };
+}
+function refreshRegionPicker() {
+  const sel = $("region");
+  if (!sel) return;
+  const auto = autoRegion ? `Automatisk (${autoRegion.name})` : "Automatisk (etter posisjon)";
+  sel.innerHTML = `<option value="auto">${esc(auto)}</option>` + REGIONS.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
+  sel.value = regionChoice;
 }
 async function checkIn() {
   if (!me) { showStart("Spillet trenger posisjonen din for å se hvilken buss du er på. Tillat posisjon for siden og prøv igjen."); return; }
-  try { vehicles = await fetchVehicles(); } catch { vehicles = []; }
+  try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = []; }
   const list = candidates(me, vehicles, myHeading, Date.now());
   if (!list.length) { showStart("Fant ingen buss innen 80 m. Gå nærmere eller vent til bussen kjører."); return; }
   panel.innerHTML = `<div class="status">Hvilken buss er du på?</div><ul class="sheet">${list.map((c, i) =>
@@ -137,7 +181,7 @@ async function leaveZen() {
   const s = summarize({ ...ride, samples: ride.samples.slice(from) }, patterns);
   const stops = s.stops.filter(x => x.zen), ids = new Set(stops.map(x => x.id));
   const segs = s.segments.filter(x => x.zen).length, cards = stops.filter(x => !state.cards["stop:" + x.id]).length;
-  const found = (await treasuresToday()).filter(t => !state.treasures[t.id] && ids.has(t.stopPlaceId)).length;
+  const found = (await treasuresAt([me, ...ride.samples])).filter(t => !state.treasures[t.id] && ids.has(t.stopPlaceId)).length;
   if (!ride) return;
   zenNote = `${segs} ${segs === 1 ? "strekning" : "strekninger"}, ${cards} nye kort, ${found} ${found === 1 ? "skatt" : "skatter"}, +25 %`;
   showRide();
@@ -150,7 +194,7 @@ function poll() { return inflight ||= pollOnce().finally(() => { inflight = null
 async function pollOnce() {
   if (!ride || ride.state === "ended") return;
   if (!patterns.length) { const id = ride.id, p = await patternsFor(ride); if (ride?.id === id) patterns = p; }   // failed at check-in: try again
-  try { vehicles = await fetchVehicles(); } catch { vehicles = null; }
+  try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = null; }
   if (!ride || ride.state === "ended") return;   // another poll ended the ride while we waited
   const bus = vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
@@ -176,7 +220,7 @@ async function finish(ended) {
   let counts = {}; try { counts = await fetchStopLineCounts(newIds); } catch {}
   const rarity = Object.fromEntries(Object.entries(counts).map(([id, n]) => [id, rarityFromLineCount(n)]));
   const lineStops = Object.fromEntries(pats.map(p => [p.line, p.quays.map(q => q.stopPlaceId)]));
-  const res = applyRide(state, summary, { landmarks: await landmarks(), treasures: await treasuresToday(ended.endedAt), rarity, lineStops });
+  const res = applyRide(state, summary, { landmarks: await landmarksAt([me, ...ended.samples]), treasures: await treasuresAt([me, ...ended.samples], ended.endedAt), rarity, lineStops });
   state = res.state;
   const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
   await store.saveState(state); await store.addRide(stored);
@@ -238,7 +282,7 @@ async function openCollection() {
       const rName = { rare: "Sjelden", uncommon: "Uvanlig", common: "Vanlig" };
       coll.innerHTML = cards.length ? cards.map(([, c]) => `<div class="card"><span>${esc(c.name)}${c.type === "landmark" ? " · landemerke" : ""}</span><span class="r ${c.rarity}">${rName[c.rarity] || ""}</span></div>`).join("") : empty("Ingen kort ennå. Ta en tur!");
     } else if (t === "Skatter") {
-      const list = await treasuresToday();
+      const list = me ? await treasuresAt([me]) : [];
       coll.innerHTML = list.length ? list.map(x => `<div class="card"><span>${esc(x.item)} ved ${esc(x.name)}</span><span class="r ${state.treasures[x.id] ? "uncommon" : "common"}">${state.treasures[x.id] ? "funnet" : "ikke funnet"}</span></div>`).join("") : empty("Ingen skatter funnet i dag.");
     } else if (t === "Strekninger") {
       const names = new Map(); for (const r of await store.listRides()) for (const s of r.stops) names.set(s.id, s.name);

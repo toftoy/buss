@@ -29,6 +29,8 @@ header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 .status { font: 700 18px var(--display); }
 .status.ok { color: var(--accent); } .status.warn { color: var(--warn); }
 .muted { color: var(--muted); font-size: 13px; }
+.regionpick { display: flex; align-items: center; gap: 8px; }
+.regionpick select { flex: 1; min-width: 0; font: 14px var(--body); padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 .sheet { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sheet button { width: 100%; text-align: left; }
 .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow: auto; }

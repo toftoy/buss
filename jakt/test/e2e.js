@@ -213,6 +213,32 @@ t("page: route data that fails at check-in is fetched again (finding 7)", async 
   assert.ok(Object.keys((await page.evaluate(() => window.__jakt.state())).cards).some(k => k.startsWith("stop:")));
 });
 
+t("page: area follows the first GPS fix; stops are fetched around the player; manual choice wins", async ({ page, context, url }) => {
+  await setupPage({ page, context, url }, { busLat: () => 63.43 });
+  const vq = [], bq = [];
+  await page.route("**/realtime/v2/vehicles/graphql", r => { vq.push(JSON.parse(r.request().postData()).query); r.fulfill({ json: { data: { vehicles: [] } } }); });
+  page.on("request", r => { if (r.url().includes("journey-planner") && (r.postData() || "").includes("stopPlacesByBbox")) bq.push(JSON.parse(r.postData()).query); });
+  await context.setGeolocation({ latitude: 63.4305, longitude: 10.3951 });   // Trondheim
+  await page.goto(url + "jakt.html");
+  await page.locator("#region option", { hasText: "Automatisk (AtB" }).waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  assert.equal(vq.length, 1);
+  assert.match(vq[0], /codespaceId: "ATB"/);
+  await expectSoon(() => bq.length === 1);
+  const [minLat, minLon, maxLat, maxLon] = ["minimumLatitude", "minimumLongitude", "maximumLatitude", "maximumLongitude"].map(k => Number(bq[0].match(new RegExp(k + ": ([0-9.]+)"))[1]));
+  assert.ok(minLat < 63.4305 && 63.4305 < maxLat && minLon < 10.3951 && 10.3951 < maxLon, bq[0]);
+  assert.ok(maxLat - minLat < 0.3 && maxLon - minLon < 0.6, bq[0]);
+  // Manual choice: Skyss, kept after a reload
+  await page.selectOption("#region", "SKY");
+  await page.reload();
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  assert.match(vq.at(-1), /codespaceId: "SKY"/);
+  assert.equal(await page.inputValue("#region"), "SKY");
+});
+async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
+
 t("page: no storage shows a message instead of a blank page", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 60.39 });
   await page.addInitScript(() => { indexedDB.open = () => { throw new Error("blocked"); }; });

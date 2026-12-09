@@ -6,7 +6,7 @@ export const CLIENT_NAME = "privat-bergen-bussmap";
 export const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
 export const JOURNEY_URL = "https://api.entur.io/journey-planner/v3/graphql";
 export const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
-export const BERGEN_BBOX = { minLat: 60.33, minLon: 5.20, maxLat: 60.48, maxLon: 5.42 };
+export const BERGEN_BBOX = { minLat: 60.33, minLon: 5.20, maxLat: 60.48, maxLon: 5.42 };   // only a default; the game asks per grid cell (region.js)
 
 const gql = async (url, query, variables, fetchImpl) => {
   const res = await fetchImpl(url, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query, variables }) });
@@ -33,8 +33,10 @@ export function parseVehicles(json) {
     sj: v.serviceJourney?.id || null, updated: Date.parse(v.lastUpdated) || Date.now()
   }));
 }
-export async function fetchVehicles(fetchImpl = fetch) {
-  const q = `{ vehicles(codespaceId: "SKY") { vehicleId destinationName bearing lastUpdated vehicleStatus
+// Always one codespace: the whole national feed is far too much data for a phone
+export async function fetchVehicles(codespace = "SKY", fetchImpl = fetch) {
+  if (!/^[A-Z]{3}$/.test(codespace)) throw new Error("ugyldig område " + codespace);
+  const q = `{ vehicles(codespaceId: "${codespace}") { vehicleId destinationName bearing lastUpdated vehicleStatus
     serviceJourney { id } line { lineRef publicCode } location { latitude longitude } } }`;
   return parseVehicles(await gql(VEHICLES_URL, q, {}, fetchImpl));
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts } from "../data.js";
+import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts, fetchVehicles } from "../data.js";
 
 const veh = (id, status, updated, extra = {}) => ({
   vehicleId: id, vehicleStatus: status, lastUpdated: updated, destinationName: "Åsane terminal", bearing: 10,
@@ -74,4 +74,15 @@ test("parsePatterns drops patterns left with under two located quays (finding 7)
     { id: "BAD", quays: [q("C", null), q("D", null), q("E", 60.40)], pointsOnLink: null, serviceJourneys: [{ id: "y" }] }
   ] } } };
   assert.deepEqual(parsePatterns(line).map(p => p.id), ["OK"]);
+});
+
+test("fetchVehicles asks for one codespace only (SKY by default)", async () => {
+  const queries = [];
+  const fake = async (url, opt) => { queries.push(JSON.parse(opt.body).query); return { ok: true, json: async () => ({ data: { vehicles: [veh("1", "IN_PROGRESS", "2026-01-01T10:00:00Z")] } }) }; };
+  assert.equal((await fetchVehicles(undefined, fake)).length, 1);
+  await fetchVehicles("ATB", fake);
+  assert.match(queries[0], /vehicles\(codespaceId: "SKY"\)/);
+  assert.match(queries[1], /vehicles\(codespaceId: "ATB"\)/);
+  await assert.rejects(fetchVehicles('X") { x } #', fake));
+  assert.equal(queries.length, 2);
 });
