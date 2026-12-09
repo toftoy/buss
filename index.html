@@ -257,11 +257,13 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 <script>
 // ---------- Area (Entur codespace) ----------
 // Chosen in the panel (bb.region, Skyss by default). A shared link's &region= applies to that page
-// load only and does not change the saved choice. Changing the area reloads the page.
+// load only and does not change the saved choice. A ?bussid= link without region is from before
+// areas existed, so it is a Skyss bus. Changing the area reloads the page.
 const REGION = (() => {
-  const byId = id => REGIONS.find(r => r.id === id);
+  const byId = id => REGIONS.find(r => r.id === id), q = new URLSearchParams(location.search);
+  const fromLink = (q.get("region") || (q.get("bussid") ? "SKY" : "")).toUpperCase();
   let saved = null; try { saved = JSON.parse(localStorage.getItem("bb.region")); } catch {}
-  return byId((new URLSearchParams(location.search).get("region") || "").toUpperCase()) || byId(saved) || byId(DEFAULT_REGION);
+  return byId(fromLink) || byId(saved) || byId(DEFAULT_REGION);
 })();
 const CODESPACE = REGION.id, IS_SKY = CODESPACE === "SKY";
 // Saved lines etc. are per area; Skyss keeps the original keys so nothing saved before is lost
@@ -2496,7 +2498,7 @@ function renderBus(now) {
   const sh = win.querySelector(".share");
   if (sh) sh.onclick = () => shareBus(v);
 }
-function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}${IS_SKY ? "" : "&region=" + CODESPACE}`; }
+function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}`; }
 async function shareBus(v) {
   const url = shareUrl(v), code = v.line?.publicCode ?? "";
   const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}. Følg bussen her:`;

@@ -3,7 +3,7 @@ import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopL
 import { candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { openStore } from "./store.js";
-import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, unsupportedAt } from "./region.js";
+import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -72,53 +72,58 @@ if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
     autoRegion = autoBlocked ? null : nearestRegion(me) || regionById(DEFAULT_REGION);
     if (autoBlocked && !ride && $("region")) showStart(); else refreshRegionPicker();
   }
-  pinHere(me);
+  pinHere(me); prefetchLandmarks(me);
   if (treasureSig() !== drawnSig) drawTreasures();   // first fix, a new day, or moved to another area
 }, () => { me = null; }, { enableHighAccuracy: true, maximumAge: 5000 });
 
 // ---------- Daily treasures and landmarks (cached per grid cell) ----------
 // Only the cell around the player is fetched (cell + ~6 km, cached a week), never a whole region.
-// pts: [where the player is, ...other points of the ride]. The first cell is fetched if missing;
-// the others only count when they are cached already (the player was there, so saw them).
-async function perCell(kind, fetcher, pts) {
-  const seen = new Set(), out = [];
-  for (const [n, p] of pts.filter(Boolean).entries()) {
-    const c = cellOf(p), key = `${kind}:${cellKey(c)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    let v = await store.getCache(key);
-    if (!v && n === 0) { try { v = await fetcher(cellBox(c)); await store.setCache(key, v, WEEK); } catch { v = null; } }
-    if (v) out.push(v);
-  }
-  return out;
-}
 const uniqueById = list => [...new Map(list.map(x => [x.id, x])).values()];
-// Treasures: drawn from the stops of the day's pinned cell(s) (see pinCell): stable while the
-// player moves around, and still only one cell's stops per area. Kept in localStorage with the day.
-const PIN_KEY = "jakt.treasureCells";
-let pins = (() => { try { const v = JSON.parse(lsGet(PIN_KEY)); return typeof v?.day === "string" && Array.isArray(v.cells) ? v : null; } catch { return null; } })();
-const cellsOfDay = day => pins?.day === day ? pins.cells : [];
-const treasureSig = () => { const day = dateKey(Date.now()); return `${day}|${cellsOfDay(day).join()}`; };
+// Landmarks: fetched in the background when the player comes into a cell, so ending a ride never
+// waits on Overpass. Scoring uses what is cached for the ride's cells (possibly none yet).
+const landmarkFetches = new Map();   // cell key -> promise
+function prefetchLandmarks(p) {
+  const c = cellOf(p), k = cellKey(c);
+  if (landmarkFetches.has(k)) return;
+  landmarkFetches.set(k, (async () => {
+    if (await store.getCache("landmarks:" + k)) return;
+    try { await store.setCache("landmarks:" + k, await fetchLandmarks(cellBox(c)), WEEK); } catch { landmarkFetches.delete(k); }   // try again on a later fix
+  })());
+}
+async function cachedLandmarks(pts) {
+  const keys = [...new Set(pts.filter(Boolean).map(p => cellKey(cellOf(p))))], out = [];
+  for (const k of keys) { const v = await store.getCache("landmarks:" + k); if (v) out.push(...v); }
+  return uniqueById(out);
+}
+// Treasures: drawn from the stops within ~6 km of the day's pinned point (see pinCell): stable
+// while the player moves around, and only one cell's stops are fetched per area. The pins of the
+// last two days are kept in localStorage ({ day: pins }), for rides scored after midnight.
+const PIN_KEY = "jakt.treasurePins";
+let pinsByDay = (() => { try { return prunePins(JSON.parse(lsGet(PIN_KEY))); } catch { return {}; } })();
+const pinsOf = day => pinsByDay[day] || [];
+const treasureSig = () => { const day = dateKey(Date.now()); return `${day}|${pinsOf(day).map(x => x.k + "@" + x.lat + "," + x.lon).join()}`; };
 function pinHere(p) {
-  const day = dateKey(Date.now()), before = cellsOfDay(day), cells = pinCell(before, p);
-  if (pins?.day !== day || cells !== before) { pins = { day, cells }; lsSet(PIN_KEY, JSON.stringify(pins)); }
+  const day = dateKey(Date.now()), before = pinsOf(day), pins = pinCell(before, p);
+  if (pins !== before) { pinsByDay = prunePins({ ...pinsByDay, [day]: pins }); lsSet(PIN_KEY, JSON.stringify(pinsByDay)); }
 }
 async function stopPool(key) {
   let pool = await store.getCache("stops:" + key);
   if (!pool) { try { pool = await fetchBusStops(cellBox(cellFromKey(key))); await store.setCache("stops:" + key, pool, WEEK); } catch { pool = []; } }
   return pool;
 }
-async function treasuresFor(ms = Date.now()) {
+// fallback: where to draw from when the day has no pins (e.g. the ride's last sample)
+async function treasuresFor(ms = Date.now(), fallback = null) {
   const day = dateKey(ms);
   if (me && day === dateKey(Date.now())) pinHere(me);
-  return uniqueById((await Promise.all(cellsOfDay(day).map(stopPool))).flatMap(pool => dailyTreasures(day, pool)));
-}
-async function landmarksAt(pts) {
-  return uniqueById((await perCell("landmarks", fetchLandmarks, pts)).flat());
+  let pins = pinsOf(day);
+  if (!pins.length && fallback) pins = pinCell([], fallback);
+  const lists = await Promise.all(pins.map(async pin => dailyTreasures(day, nearPin(await stopPool(pin.k), pin))));
+  return uniqueById(lists.flat());
 }
 let drawnSig = null;
 async function drawTreasures() {
-  if (!me) return;   // wait for GPS: the treasures are around the player
+  // Around the player, or (no GPS right now) around today's pinned point; nothing before any fix
+  if (!me && !pinsOf(dateKey(Date.now())).length) return;
   drawnSig = treasureSig();
   const list = await treasuresFor();
   treasureLayer.clearLayers();
@@ -248,7 +253,8 @@ async function finish(ended) {
   let counts = {}; try { counts = await fetchStopLineCounts(newIds); } catch {}
   const rarity = Object.fromEntries(Object.entries(counts).map(([id, n]) => [id, rarityFromLineCount(n)]));
   const lineStops = Object.fromEntries(pats.map(p => [p.line, p.quays.map(q => q.stopPlaceId)]));
-  const res = applyRide(state, summary, { landmarks: await landmarksAt([me, ...ended.samples]), treasures: await treasuresFor(ended.endedAt), rarity, lineStops });
+  for (const p of [me, ended.samples.at(-1)]) if (p) prefetchLandmarks(p);   // background only: never wait on Overpass here
+  const res = applyRide(state, summary, { landmarks: await cachedLandmarks([me, ...ended.samples]), treasures: await treasuresFor(ended.endedAt, ended.samples.at(-1)), rarity, lineStops });
   state = res.state;
   const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
   await store.saveState(state); await store.addRide(stored);
@@ -338,4 +344,4 @@ else if (ride && ride.state !== "ended") {
   keepAwake(); showRide();
 } else showStart();
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
-window.__jakt = { poll, state: () => state, ride: () => ride, store };
+window.__jakt = { poll, state: () => state, ride: () => ride, store, dropGps: () => { me = null; } };   // dropGps: tests only

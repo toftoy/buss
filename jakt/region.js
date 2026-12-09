@@ -35,15 +35,22 @@ export function cellFromKey(k) {
 }
 export const inBox = (p, b) => p.lat >= b.minLat && p.lat <= b.maxLat && p.lon >= b.minLon && p.lon <= b.maxLon;
 
-// Today's treasure cells (keys, newest last). The newest stays while the player is inside its box
-// (cell + ~6 km), so walking a few hundred metres over a cell edge never changes the treasures.
-// Leaving the box re-pins: to an earlier cell of today whose box the player is in, else a new one.
-export function pinCell(cells, p) {
-  const box = k => { const c = cellFromKey(k); return c ? cellBox(c) : null; };
-  const inside = k => { const b = box(k); return !!b && inBox(p, b); };
-  if (cells.length && inside(cells.at(-1))) return cells;
-  const k = cells.find(inside) || cellKey(cellOf(p));
-  return [...cells.filter(c => c !== k), k];
+// Daily treasure pins: [{ k: cell key, lat, lon }], newest last. The newest stays while the player
+// is within PIN_M of its point, so walking a few hundred metres over a cell edge never changes the
+// treasures. Further away: an earlier pin of the day within PIN_M comes back, else a new pin here.
+export const PIN_M = 6000;
+export function pinCell(pins, p) {
+  const near = x => dist(p, x) <= PIN_M;
+  if (pins.length && near(pins.at(-1))) return pins;
+  const pin = pins.find(near) || { k: cellKey(cellOf(p)), lat: p.lat, lon: p.lon };
+  return [...pins.filter(x => x !== pin), pin];
+}
+// The stops treasures are drawn from: within PIN_M of the pinned point (the cell's fetch covers it)
+export const nearPin = (pool, pin) => (pool || []).filter(s => dist(s, pin) <= PIN_M);
+// { "YYYY-MM-DD": pins } → only the two newest days (a ride can end after midnight, or be scored late)
+export function prunePins(m) {
+  const days = Object.keys(m && typeof m === "object" ? m : {}).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Array.isArray(m[d])).sort().slice(-2);
+  return Object.fromEntries(days.map(d => [d, m[d]]));
 }
 
 // Places where Bussjakt cannot work (no bus positions in Entur), checked before nearestRegion

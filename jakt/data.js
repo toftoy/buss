@@ -85,7 +85,7 @@ export function parseLandmarks(json) {
 }
 export async function fetchLandmarks(bbox = BERGEN_BBOX, fetchImpl = fetch) {
   const b = `${bbox.minLat},${bbox.minLon},${bbox.maxLat},${bbox.maxLon}`;
-  const q = `[out:json][timeout:30];(nwr["wikidata"]["tourism"~"attraction|museum|viewpoint|artwork"](${b});nwr["wikidata"]["historic"](${b}););out center 400;`;
+  const q = `[out:json][timeout:30];(nwr["wikidata"]["tourism"~"attraction|museum|viewpoint|artwork"](${b});nwr["wikidata"]["historic"](${b}););out center 1000;`;   // cap: the cell + 6 km box is ~3x the old Bergen box (400)
   const res = await fetchImpl(OVERPASS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
   if (!res.ok) throw new Error("HTTP " + res.status);
   return parseLandmarks(await res.json());

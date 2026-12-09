@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, inBox, pinCell, unsupportedAt } from "../region.js";
+import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, inBox, pinCell, nearPin, prunePins, unsupportedAt } from "../region.js";
 import { dist } from "../geo.js";
 
 test("REGIONS: default is Skyss, no Ruter, every entry has a centre", () => {
@@ -58,18 +58,33 @@ test("cellFromKey / inBox", () => {
   assert.ok(!inBox({ lat: 60.6, lon: 5.3245 }, cellBox(c)));
 });
 
-test("pinCell: today's treasure cell stays while the player is within its box (no flicker at cell edges)", () => {
+test("pinCell: the day's pin (cell + point) stays within 6 km, so crossing a cell edge changes nothing", () => {
   const torget = { lat: 60.3950, lon: 5.3245 }, northOfEdge = { lat: 60.4030, lon: 5.3270 };   // ~900 m apart, across 60.4°
   assert.notEqual(cellKey(cellOf(torget)), cellKey(cellOf(northOfEdge)));
-  let cells = pinCell([], torget);
-  assert.deepEqual(cells, [cellKey(cellOf(torget))]);
-  assert.deepEqual(pinCell(cells, northOfEdge), cells);              // same pin
-  const far = { lat: 60.62, lon: 5.33 };                              // Knarvik area, outside the box
-  cells = pinCell(cells, far);
-  assert.equal(cells.length, 2);
-  assert.equal(cells[1], cellKey(cellOf(far)));
-  const back = pinCell(cells, torget);                                // back in town: the earlier pin comes back, no third cell
-  assert.deepEqual(back, [cellKey(cellOf(far)), cellKey(cellOf(torget))]);
+  let pins = pinCell([], torget);
+  assert.deepEqual(pins, [{ k: cellKey(cellOf(torget)), lat: 60.395, lon: 5.3245 }]);
+  assert.equal(pinCell(pins, northOfEdge), pins);                     // same array: nothing to save
+  assert.equal(pinCell(pins, { lat: 60.44, lon: 5.3245 }), pins);     // 5 km away: still the same pin
+  const far = { lat: 60.62, lon: 5.33 };                              // Knarvik area, 25 km
+  pins = pinCell(pins, far);
+  assert.equal(pins.length, 2);
+  assert.equal(pins[1].k, cellKey(cellOf(far)));
+  const back = pinCell(pins, northOfEdge);                            // back in town: the earlier pin (its own point) comes back
+  assert.deepEqual(back.map(x => x.k), [cellKey(cellOf(far)), cellKey(cellOf(torget))]);
+  assert.equal(back[1].lat, 60.395);
+});
+
+test("nearPin: only stops within 6 km of the pinned point", () => {
+  const pin = { k: "c:603:26", lat: 60.395, lon: 5.3245 };
+  const pool = [{ id: "a", lat: 60.40, lon: 5.33 }, { id: "b", lat: 60.44, lon: 5.3245 }, { id: "c", lat: 60.46, lon: 5.3245 }, { id: "d", lat: 60.395, lon: 5.45 }];
+  assert.deepEqual(nearPin(pool, pin).map(s => s.id), ["a", "b"]);   // c: 7.2 km north, d: 6.9 km east
+});
+
+test("prunePins keeps the two newest days", () => {
+  const m = { "2026-12-07": [1], "2026-12-09": [3], "2026-12-08": [2] };
+  assert.deepEqual(prunePins(m), { "2026-12-08": [2], "2026-12-09": [3] });
+  assert.deepEqual(prunePins(null), {});
+  assert.deepEqual(prunePins({ x: "bad", "2026-12-09": [3] }), { "2026-12-09": [3] });
 });
 
 test("unsupportedAt: Oslo (Ruter sends no positions) within 25 km of Oslo S, not Drammen or Bergen", () => {

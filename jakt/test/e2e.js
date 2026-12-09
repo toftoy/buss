@@ -237,7 +237,7 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
   assert.match(vq.at(-1), /codespaceId: "SKY"/);
   assert.equal(await page.inputValue("#region"), "SKY");
 });
-async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
+async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!(await ok())) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
 
 t("page: in Oslo (no Ruter positions) the start screen explains it instead of a check-in; a manual area still works", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 59.91 });
@@ -287,6 +287,7 @@ t("bus map: Skyss by default; another area from the panel or a link, with its ow
   assert.deepEqual(await chips(), ["12", "19", "26", "27"]);
   assert.equal(await page.inputValue("#region"), "SKY");
   assert.equal(vq.at(-1), "SKY"); assert.equal(overpass, 1, "first load");
+  assert.match(await page.evaluate(() => shareUrl({ vehicleId: "S1" })), /\?bussid=S1&region=SKY$/);
   // A shared link with another area: used for this load only, not saved
   await page.goto(url + "index.html?bussid=ATB1&region=ATB"); await loaded();
   assert.equal(vq.at(-1), "ATB"); assert.equal(overpass, 1, "ATB load");
@@ -305,7 +306,52 @@ t("bus map: Skyss by default; another area from the panel or a link, with its ow
   assert.equal(vq.at(-1), "SKY"); assert.deepEqual(await chips(), ["3", "12", "19", "26", "27"]);
   await page.goto(url + "index.html?region=KOL"); await loaded();
   assert.deepEqual(await chips(), ["6"]);
+  // An old link (?bussid= without region) is a Skyss bus, even with another saved area; the saved area stays
+  await page.evaluate(() => localStorage.setItem("bb.region", JSON.stringify("KOL")));
+  await page.goto(url + "index.html?bussid=SKY1"); await loaded();
+  assert.equal(vq.at(-1), "SKY"); assert.equal(await page.inputValue("#region"), "SKY");
+  assert.equal(await page.evaluate(() => localStorage.getItem("bb.region")), '"KOL"');
+  await page.goto(url + "index.html"); await loaded();
+  assert.equal(vq.at(-1), "KOL");
   assert.equal(overpass, 1);   // tunnels: fetched once for Skyss, then cached; never for other areas
+});
+
+t("page: a stale ride from yesterday still scores yesterday's treasures (no pins: last sample's area)", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos);
+  await rideAlong(env, pos, 28);   // passes Stopp 1-3: at least one of the day's 3 treasures (5 stops)
+  await page.evaluate(async () => { const s = window.__jakt.store, r = await s.getActive(); r.lastStepAt -= 24 * 3600000; await s.setActive(r); localStorage.removeItem("jakt.treasurePins"); });
+  await page.reload();
+  await page.getByText("Turen er ferdig").waitFor();
+  const yesterday = await page.evaluate(() => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" }).format(new Date(Date.now() - 24 * 3600000)));
+  const ids = Object.keys((await page.evaluate(() => window.__jakt.state())).treasures);
+  assert.ok(ids.length >= 1 && ids.every(id => id.startsWith(yesterday + ":")), JSON.stringify(ids));
+});
+
+t("page: ending a ride does not wait for landmarks from Overpass", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  await page.route("**/overpass-api.de/**", () => {});   // never answers
+  await checkInAndConfirm(env, pos);
+  await page.unroute("**/overpass-api.de/**");
+  await page.route("**/overpass-api.de/**", () => {});   // setupPage's answer is replaced again: still never answers
+  await rideAlong(env, pos, 8);
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor({ timeout: 5000 });
+  assert.equal((await page.evaluate(() => window.__jakt.state())).rides, 1);
+});
+
+t("page: after a ride ends without GPS, today's treasures are drawn around the pinned point", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  const shownNow = () => page.evaluate(() => document.querySelectorAll("path.leaflet-interactive[fill='#ffd166']").length);
+  await checkInAndConfirm(env, pos);
+  await rideAlong(env, pos, 28);                            // passes Stopp 1-3
+  const before = await shownNow();
+  await page.evaluate(() => { window.__jakt.dropGps(); });
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  const found = Object.keys((await page.evaluate(() => window.__jakt.state())).treasures).length;
+  assert.ok(before >= 1 && found >= 1, `before ${before}, found ${found}`);
+  await expectSoon(async () => (await shownNow()) === before - found);   // redrawn: the found ones are gone
 });
 
 t("page: no storage shows a message instead of a blank page", async ({ page, context, url }) => {
