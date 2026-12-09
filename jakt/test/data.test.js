@@ -86,3 +86,11 @@ test("fetchVehicles asks for one codespace only (SKY by default)", async () => {
   await assert.rejects(fetchVehicles('X") { x } #', fake));
   assert.equal(queries.length, 2);
 });
+
+test("parsePatterns measures distances along the route right in Tromsø (local projection)", () => {
+  const qs = [0, 1, 2].map(i => ({ id: "Q" + i, name: "S" + i, latitude: 69.65, longitude: 18.95 + i * 0.02, stopPlace: { id: "SP" + i, name: "S" + i } }));
+  const [p] = parsePatterns({ data: { line: { publicCode: "20", journeyPatterns: [{ id: "P", directionType: "outbound", quays: qs, pointsOnLink: null }] } } });
+  const want = 2 * 2 * 6371000 * Math.asin(Math.cos(69.65 * Math.PI / 180) * Math.sin(0.01 * Math.PI / 180));   // haversine, 0.04° east
+  assert.ok(Math.abs(p.quays[2].d - want) < 3, `${p.quays[2].d} vs ${want}`);
+  assert.ok(Math.abs(p.origin.lat - 69.65) < 0.01);
+});

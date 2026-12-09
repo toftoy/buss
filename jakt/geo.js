@@ -1,7 +1,17 @@
 // Geometry helpers. Points are { lat, lon }. Local metric coordinates [x, y] (metres, x east,
-// y north) around Bergen are good enough within the city.
+// y north) around an origin { lat, lon }: good within a city or one bus line. The east-west scale
+// is cos(origin latitude), so the origin must be near the points (originOf(points) for a route);
+// Bergen is only the default.
 const R = 6371000, rad = x => x * Math.PI / 180, deg = x => x * 180 / Math.PI;
-const LAT0 = 60.39, LON0 = 5.33, KX = Math.cos(rad(LAT0)) * 111320, KY = 110540;
+export const BERGEN_ORIGIN = { lat: 60.39, lon: 5.33 };
+const KY = R * Math.PI / 180, kx = o => Math.cos(rad(o.lat)) * KY;   // same sphere as dist()
+// Middle of the points' bounding box, rounded so the same route always gets the same origin
+export function originOf(points) {
+  const ok = (points || []).filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  if (!ok.length) return BERGEN_ORIGIN;
+  const mid = k => (Math.min(...ok.map(p => p[k])) + Math.max(...ok.map(p => p[k]))) / 2;
+  return { lat: Math.round(mid("lat") * 1e4) / 1e4, lon: Math.round(mid("lon") * 1e4) / 1e4 };
+}
 
 export function dist(a, b) {
   const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
@@ -17,16 +27,17 @@ export function angleDiff(a, b) {
   const d = Math.abs((((a - b) % 360) + 360) % 360);
   return d > 180 ? 360 - d : d;
 }
-export const toXY = p => [(p.lon - LON0) * KX, (p.lat - LAT0) * KY];
-export const fromXY = ([x, y]) => ({ lat: y / KY + LAT0, lon: x / KX + LON0 });
+export const toXY = (p, o = BERGEN_ORIGIN) => [(p.lon - o.lon) * kx(o), (p.lat - o.lat) * KY];
+export const fromXY = ([x, y], o = BERGEN_ORIGIN) => ({ lat: y / KY + o.lat, lon: x / kx(o) + o.lon });
 export function cumulative(xy) {
   const cum = [0];
   for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
   return cum;
 }
 // Nearest point on the polyline: { d: metres along, dist: metres off, seg: segment index }
-export function project(p, xy, cum) {
-  const [px, py] = toXY(p);
+// xy must have been made with the same origin o
+export function project(p, xy, cum, o = BERGEN_ORIGIN) {
+  const [px, py] = toXY(p, o);
   let best = { d: 0, dist: Infinity, seg: 0 };
   for (let i = 0; i < xy.length - 1; i++) {
     const [ax, ay] = xy[i], [bx, by] = xy[i + 1], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
@@ -36,11 +47,11 @@ export function project(p, xy, cum) {
   }
   return best;
 }
-export function pointAt(xy, cum, d) {
+export function pointAt(xy, cum, d, o = BERGEN_ORIGIN) {
   let i = 1;
   while (i < cum.length - 1 && cum[i] < d) i++;
   const span = cum[i] - cum[i - 1], f = span ? Math.max(0, Math.min(1, (d - cum[i - 1]) / span)) : 0;
-  return fromXY([xy[i - 1][0] + (xy[i][0] - xy[i - 1][0]) * f, xy[i - 1][1] + (xy[i][1] - xy[i - 1][1]) * f]);
+  return fromXY([xy[i - 1][0] + (xy[i][0] - xy[i - 1][0]) * f, xy[i - 1][1] + (xy[i][1] - xy[i - 1][1]) * f], o);
 }
 export function decodePolyline(str) {
   const out = []; let i = 0, lat = 0, lon = 0;

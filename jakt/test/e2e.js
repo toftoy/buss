@@ -239,6 +239,36 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
 });
 async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
 
+t("page: in Oslo (no Ruter positions) the start screen explains it instead of a check-in; a manual area still works", async ({ page, context, url }) => {
+  await setupPage({ page, context, url }, { busLat: () => 59.91 });
+  const vq = [];
+  await page.route("**/realtime/v2/vehicles/graphql", r => { vq.push(JSON.parse(r.request().postData()).query); r.fulfill({ json: { data: { vehicles: [] } } }); });
+  await context.setGeolocation({ latitude: 59.9111, longitude: 10.7528 });   // Oslo S
+  await page.goto(url + "jakt.html");
+  await page.getByText("Ruter (Oslo) deler ikke bussposisjoner med Entur, så Bussjakt virker ikke her ennå.").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Jeg er på bussen" }).count(), 0);
+  await page.selectOption("#region", "BRA");
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  assert.equal(vq.length, 1); assert.match(vq[0], /codespaceId: "BRA"/);
+  await page.selectOption("#region", "auto");
+  await page.getByText("Ruter (Oslo) deler ikke").waitFor();
+});
+
+t("page: today's treasures stay the same when the player crosses a grid cell edge", async ({ page, context, url }) => {
+  await setupPage({ page, context, url }, { busLat: () => 60.39 });
+  const boxes = [];
+  page.on("request", r => { if (r.url().includes("journey-planner") && (r.postData() || "").includes("stopPlacesByBbox")) boxes.push(JSON.parse(r.postData()).query); });
+  await context.setGeolocation({ latitude: 60.3950, longitude: 5.3245 });   // Torget, cell edge at 60.4
+  await page.goto(url + "jakt.html");
+  await expectSoon(() => boxes.length === 1);
+  const pinned = await page.evaluate(() => localStorage.getItem("jakt.treasureCells"));
+  await context.setGeolocation({ latitude: 60.4030, longitude: 5.3270 });   // ~900 m north, next cell
+  await page.waitForTimeout(1500);
+  assert.equal(boxes.length, 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem("jakt.treasureCells")), pinned);
+});
+
 t("bus map: Skyss by default; another area from the panel or a link, with its own lines and no tunnel fetch", async ({ page, url }) => {
   await page.route(/tile\.openstreetmap|fonts\.g|cdnjs|unpkg/, r => r.abort());   // registered first: later routes win
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));

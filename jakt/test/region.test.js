@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox } from "../region.js";
+import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, inBox, pinCell, unsupportedAt } from "../region.js";
 import { dist } from "../geo.js";
 
 test("REGIONS: default is Skyss, no Ruter, every entry has a centre", () => {
@@ -48,4 +48,34 @@ test("cellBox: covers at least 6 km around any point in the cell", () => {
     assert.ok(dist({ lat: b.minLat, lon: p.lon }, { lat: b.maxLat, lon: p.lon }) < 35000);
     assert.ok(dist({ lat: p.lat, lon: b.minLon }, { lat: p.lat, lon: b.maxLon }) < 35000);
   }
+});
+
+test("cellFromKey / inBox", () => {
+  const c = cellOf({ lat: 60.395, lon: 5.3245 });
+  assert.deepEqual(cellFromKey(cellKey(c)), c);
+  assert.equal(cellFromKey("junk"), null);
+  assert.ok(inBox({ lat: 60.395, lon: 5.3245 }, cellBox(c)));
+  assert.ok(!inBox({ lat: 60.6, lon: 5.3245 }, cellBox(c)));
+});
+
+test("pinCell: today's treasure cell stays while the player is within its box (no flicker at cell edges)", () => {
+  const torget = { lat: 60.3950, lon: 5.3245 }, northOfEdge = { lat: 60.4030, lon: 5.3270 };   // ~900 m apart, across 60.4°
+  assert.notEqual(cellKey(cellOf(torget)), cellKey(cellOf(northOfEdge)));
+  let cells = pinCell([], torget);
+  assert.deepEqual(cells, [cellKey(cellOf(torget))]);
+  assert.deepEqual(pinCell(cells, northOfEdge), cells);              // same pin
+  const far = { lat: 60.62, lon: 5.33 };                              // Knarvik area, outside the box
+  cells = pinCell(cells, far);
+  assert.equal(cells.length, 2);
+  assert.equal(cells[1], cellKey(cellOf(far)));
+  const back = pinCell(cells, torget);                                // back in town: the earlier pin comes back, no third cell
+  assert.deepEqual(back, [cellKey(cellOf(far)), cellKey(cellOf(torget))]);
+});
+
+test("unsupportedAt: Oslo (Ruter sends no positions) within 25 km of Oslo S, not Drammen or Bergen", () => {
+  assert.match(unsupportedAt({ lat: 59.9111, lon: 10.7528 })?.note || "", /Ruter \(Oslo\) deler ikke bussposisjoner med Entur/);
+  assert.ok(unsupportedAt({ lat: 59.95, lon: 10.60 }));                // Bærum-ish
+  assert.equal(unsupportedAt({ lat: 59.7439, lon: 10.2045 }), null);  // Drammen
+  assert.equal(unsupportedAt({ lat: 60.39, lon: 5.33 }), null);
+  assert.equal(unsupportedAt(null), null);
 });

@@ -102,7 +102,7 @@ export function summarize(ride, patterns) {
   let best = null;
   for (const p of patterns) {
     if (!p.quays?.length || !(p.xy?.length >= 2)) continue;   // broken route data
-    const pr = ride.samples.map(s => project(s, p.xy, p.cum));
+    const pr = ride.samples.map(s => project(s, p.xy, p.cum, p.origin));
     const mean = pr.reduce((a, x) => a + x.dist, 0) / pr.length;
     if (!best || mean < best.mean) best = { p, pr, mean };
   }

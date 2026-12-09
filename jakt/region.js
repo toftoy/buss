@@ -29,3 +29,29 @@ export function cellBox({ i, j }) {
   const dLon = CELL_MARGIN_M / (111320 * Math.cos(poleward * Math.PI / 180));
   return { minLat: r4(minLat - dLat), minLon: r4(j * CELL_LON - dLon), maxLat: r4(maxLat + dLat), maxLon: r4((j + 1) * CELL_LON + dLon) };
 }
+export function cellFromKey(k) {
+  const m = /^c:(-?\d+):(-?\d+)$/.exec(k || "");
+  return m ? { i: Number(m[1]), j: Number(m[2]) } : null;
+}
+export const inBox = (p, b) => p.lat >= b.minLat && p.lat <= b.maxLat && p.lon >= b.minLon && p.lon <= b.maxLon;
+
+// Today's treasure cells (keys, newest last). The newest stays while the player is inside its box
+// (cell + ~6 km), so walking a few hundred metres over a cell edge never changes the treasures.
+// Leaving the box re-pins: to an earlier cell of today whose box the player is in, else a new one.
+export function pinCell(cells, p) {
+  const box = k => { const c = cellFromKey(k); return c ? cellBox(c) : null; };
+  const inside = k => { const b = box(k); return !!b && inBox(p, b); };
+  if (cells.length && inside(cells.at(-1))) return cells;
+  const k = cells.find(inside) || cellKey(cellOf(p));
+  return [...cells.filter(c => c !== k), k];
+}
+
+// Places where Bussjakt cannot work (no bus positions in Entur), checked before nearestRegion
+export const UNSUPPORTED = [
+  { id: "RUT", name: "Ruter (Oslo)", centre: [59.9111, 10.7528], radiusM: 25000,
+    note: "Ruter (Oslo) deler ikke bussposisjoner med Entur, så Bussjakt virker ikke her ennå." }
+];
+export function unsupportedAt(p) {
+  if (!p) return null;
+  return UNSUPPORTED.find(u => dist(p, { lat: u.centre[0], lon: u.centre[1] }) <= u.radiusM) || null;
+}

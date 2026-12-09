@@ -1,6 +1,6 @@
 // Data from Entur (real-time positions, routes, stops) and OpenStreetMap (landmarks).
 // Parsers are pure so they can be tested; fetch* wrappers only do the HTTP.
-import { toXY, cumulative, project, decodePolyline } from "./geo.js";
+import { toXY, cumulative, project, decodePolyline, originOf } from "./geo.js";
 
 export const CLIENT_NAME = "privat-bergen-bussmap";
 export const VEHICLES_URL = "https://api.entur.io/realtime/v2/vehicles/graphql";
@@ -54,10 +54,11 @@ export function parsePatterns(lineJson) {
       id: q.id, stopPlaceId: q.stopPlace?.id || q.id, name: q.stopPlace?.name || q.name, lat: q.latitude, lon: q.longitude, d: 0 }));
     let shape = p.pointsOnLink?.points ? decodePolyline(p.pointsOnLink.points) : [];
     if (shape.length < 2) shape = quays.map(q => ({ lat: q.lat, lon: q.lon }));
-    const xy = shape.map(toXY), cum = cumulative(xy);
+    const origin = originOf(shape);   // local projection: right east-west scale anywhere in Norway
+    const xy = shape.map(s => toXY(s, origin)), cum = cumulative(xy);
     let prev = 0;
-    for (const q of quays) { q.d = Math.max(prev, project(q, xy, cum).d); prev = q.d; }
-    return { id: p.id, line: line.publicCode, direction: p.directionType || "", trips: trips(p), quays, xy, cum };
+    for (const q of quays) { q.d = Math.max(prev, project(q, xy, cum, origin).d); prev = q.d; }
+    return { id: p.id, line: line.publicCode, direction: p.directionType || "", trips: trips(p), quays, xy, cum, origin };
   });
 }
 export async function fetchPatterns(lineRef, fetchImpl = fetch) {
