@@ -118,8 +118,39 @@ test("chipText: «Vær ved <sted>: 5° · regn · opphold ca. 22:40»", () => {
   const s = W.parseNowcast(nowcast([1.2, 1, 1, 1, 1, 1, 1, 1, 0, 0]), T0);
   assert.equal(W.chipText("Torget", s, T0, hhmm), "Vær ved Torget: 5° · regn · opphold ca. 22:40");
   assert.equal(W.chipText(null, { t: -3.4, symbol: "lightsnowshowers_day", rate: 0.2, kind: 1, series: [] }, T0, hhmm), "Vær ved kartsenteret: −3° · lette snøbyger");
-  assert.equal(W.conditionText("clearsky_night", 0, 0), "klarvær");
+  assert.equal(W.conditionText("clearsky_night", 0, 0), "klart");
   assert.equal(W.conditionText("cloudy", 0.6, 0.5), "sludd");
+});
+
+// A nowcast starting at T0 with the given rates every 5 min, temperature and symbol
+const nowcastWith = (rates, temp, symbol) => { const j = nowcast(rates); const d = j.properties.timeseries[0].data;
+  d.instant.details.air_temperature = temp; d.next_1_hours.summary.symbol_code = symbol; return j; };
+
+test("chipText: dry now, the word is only the sky (no «byger»), then «… fra ca.» (live case)", () => {
+  // live 2026-12-09: rate 0 now, symbol lightsleetshowers_night, sleet from 00:20
+  const rates = [0, 0, 0, 0, 0.3, 0.4];
+  const s = W.parseNowcast(nowcastWith(rates, 1.4, "lightsleetshowers_night"), T0);
+  const text = W.chipText("Torget", s, T0, hhmm);
+  assert.equal(text, "Vær ved Torget: 1° · delvis skyet · sludd fra ca. 22:20");
+  assert.doesNotMatch(text, /byger|lett/);
+  assert.equal(W.chipText("Torget", W.parseNowcast(nowcastWith(rates, 5, "rain"), T0), T0, hhmm), "Vær ved Torget: 5° · skyet · regn fra ca. 22:20");
+  assert.equal(W.chipText("Torget", W.parseNowcast(nowcastWith([0, 0], 5, "fair_day"), T0), T0, hhmm), "Vær ved Torget: 5° · lettskyet");
+  assert.equal(W.chipText("Torget", W.parseNowcast(nowcastWith([0, 0], -2, "clearsky_night"), T0), T0, hhmm), "Vær ved Torget: −2° · klart");
+  assert.equal(W.chipText("Torget", W.parseNowcast(nowcastWith([0, 0], 3, "fog"), T0), T0, hhmm), "Vær ved Torget: 3° · tåke");
+  assert.equal(W.conditionText("heavysnow", 0.05, 1), "skyet");
+});
+
+test("chipText: wet now, the word names the current kind, then «opphold ca.» or nothing", () => {
+  const s = W.parseNowcast(nowcastWith([0.6, 0.5, 0.05, 0], 1.4, "lightsleetshowers_night"), T0);
+  assert.equal(W.chipText("Torget", s, T0, hhmm), "Vær ved Torget: 1° · lette sluddbyger · opphold ca. 22:10");
+  const steady = W.parseNowcast(nowcastWith(Array(19).fill(5), 7, "heavyrain"), T0);
+  assert.equal(W.chipText("Torget", steady, T0, hhmm), "Vær ved Torget: 7° · kraftig regn");
+  // symbol says cloudy, radar says rain: the kind from the temperature, intensity from the rate
+  assert.equal(W.conditionText("cloudy", 0.2, 0), "lett regn");
+  assert.equal(W.conditionText("partlycloudy_day", 6, 1), "kraftig snø");
+  // without a rate (no nowcast series), the symbol decides
+  assert.equal(W.conditionText("lightrainshowers_day", null, 0), "lette regnbyger");
+  assert.equal(W.conditionText("cloudy", null, 0), "skyet");
 });
 
 test("osloTime: Norwegian local time", () => {

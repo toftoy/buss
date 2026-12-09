@@ -175,19 +175,31 @@
     }
     return "";
   }
-  // Norwegian words for a met.no symbol code (falls back to the measured rate)
+  // Norwegian words for the weather now. The measured rate decides whether it is precipitating, so
+  // the word agrees with «opphold ca.» / «… fra ca.» (changeText): the symbol code covers the next
+  // hour and can say showers while it is dry right now.
+  //  - wet now (rate ≥ 0.1 mm/h): the current kind (regn/sludd/snø) with the symbol's intensity and
+  //    «byger» when the symbol is of that kind, else an intensity from the rate;
+  //  - dry now: only the cloud part of the symbol (klart, lettskyet, delvis skyet, skyet, tåke).
+  // Without a rate the symbol alone decides.
   function conditionText(symbol, rate, kind) {
     const s = String(symbol || "").replace(/_(day|night|polartwilight)$/, "");
-    const wet = rate != null && rate >= WET;
-    if (/thunder/.test(s)) return "torden";
-    if (/^fog/.test(s)) return "tåke";
-    const what = /sleet/.test(s) ? "sludd" : /snow/.test(s) ? "snø" : /rain/.test(s) ? "regn" : wet ? KIND_WORD(kind) : "";
-    if (what) {
-      const light = /^light/.test(s), heavy = /^heavy/.test(s);
-      if (/showers/.test(s)) return (light ? "lette " : heavy ? "kraftige " : "") + what + "byger";
-      return (light ? "lett " : heavy ? "kraftig " : "") + what;
+    const symWhat = /sleet/.test(s) ? "sludd" : /snow/.test(s) ? "snø" : /rain/.test(s) ? "regn" : "";
+    const wet = rate != null ? rate >= WET : !!symWhat;
+    if (wet) {
+      const what = rate != null ? KIND_WORD(kind) : symWhat;
+      if (what === symWhat) {
+        const light = /^light/.test(s), heavy = /^heavy/.test(s);
+        if (/showers/.test(s)) return (light ? "lette " : heavy ? "kraftige " : "") + what + "byger";
+        return (light ? "lett " : heavy ? "kraftig " : "") + what;
+      }
+      return (rate < 0.5 ? "lett " : rate >= 4 ? "kraftig " : "") + what;
     }
-    return { clearsky: "klarvær", fair: "lettskyet", partlycloudy: "delvis skyet", cloudy: "skyet" }[s] || "";
+    if (/^fog/.test(s)) return "tåke";
+    const sky = { clearsky: "klart", fair: "lettskyet", partlycloudy: "delvis skyet", cloudy: "skyet" }[s];
+    if (sky) return sky;
+    if (/showers/.test(s)) return "delvis skyet";     // showers come with breaks in the cloud
+    return s ? "skyet" : "";                           // rain, sleet, snow, thunder later in the hour
   }
   const tempText = t => t == null ? "" : `${Math.round(t) < 0 ? "−" : ""}${Math.abs(Math.round(t))}°`;
   // «Vær ved Torget: 5° · regn · opphold ca. 22:40»
