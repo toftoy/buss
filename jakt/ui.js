@@ -13,7 +13,7 @@ const store = await openStore();
 let state = (await store.getState()) || emptyState();
 let ride = await store.getActive();
 let patterns = [];          // patterns of the ride's line
-let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null;
+let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null, zenNote = null, inflight = null;
 
 // ---------- Map ----------
 const map = L.map("map", { zoomControl: false }).setView([60.392, 5.324], 14);
@@ -77,6 +77,7 @@ function showRide() {
   panel.innerHTML = `<div class="status ${cls}">${esc(text)}</div>
     <div>${esc(ride.line)} mot ${esc(ride.dest)}</div>
     <div class="row"><button class="btn" id="zenBtn" type="button">Zen-modus</button><button class="btn" id="off" type="button">Gå av</button></div>
+    ${zenNote ? `<div><b>Mens du var i zen:</b> ${esc(zenNote)}</div>` : ""}
     <p class="muted">Hold siden åpen med skjermen på under turen.</p>`;
   $("zenBtn").onclick = enterZen;
   $("off").onclick = () => finish(endRide(ride, Date.now(), "manual"));
@@ -86,6 +87,7 @@ function showRide() {
 const zen = $("zen");
 let holdTimer = null;
 async function enterZen() {
+  zenNote = null;
   ride = setZen(ride, true); await store.setActive(ride);
   zenStart = { samples: ride.samples.length };
   $("zenLine").textContent = `${ride.line} mot ${ride.dest} · zen · +25 %`;
@@ -96,14 +98,15 @@ async function leaveZen() {
   ride = setZen(ride, false); await store.setActive(ride);
   const s = summarize({ ...ride, samples: ride.samples.slice(zenStart?.samples || 0) }, patterns);
   zenStart = null;
+  zenNote = `${s.segments.length} strekninger, ${s.stops.length} stopp, +25 %`;
   showRide();
-  panel.insertAdjacentHTML("beforeend", `<div><b>Mens du var i zen:</b> ${s.segments.length} strekninger, ${s.stops.length} stopp, +25 %</div>`);
 }
 zen.addEventListener("pointerdown", () => { clearTimeout(holdTimer); holdTimer = setTimeout(leaveZen, 2000); });
 for (const ev of ["pointerup", "pointercancel", "pointerleave"]) zen.addEventListener(ev, () => clearTimeout(holdTimer));
 
 // ---------- Ride loop ----------
-async function poll() {
+function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
+async function pollOnce() {
   if (!ride || ride.state === "ended") return;
   try { vehicles = await fetchVehicles(); } catch { vehicles = null; }
   if (!ride || ride.state === "ended") return;   // another poll ended the ride while we waited
@@ -116,6 +119,7 @@ async function poll() {
   if (zen.hidden) showRide();
 }
 async function finish(ended) {
+  zenNote = null;
   ride = null; zen.hidden = true; await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
@@ -152,6 +156,7 @@ function renderHeader() {
 // ---------- Start ----------
 renderHeader(); drawTreasures();
 if (ride && ride.state !== "ended") {
+  if (ride.zen) { ride = setZen(ride, false); await store.setActive(ride); }   // overlay is not showing after a reload
   try { patterns = await fetchPatterns(`SKY:Line:${ride.line}`); } catch { patterns = []; }
   keepAwake(); showRide();
 } else showStart();
