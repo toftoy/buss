@@ -155,6 +155,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .buswin .trips .mini { font: 700 12px/1 var(--display); color: #fff; background: var(--c); border-radius: 4px; padding: 3px 0; text-align: center; }
 .buswin .trips .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .buswin .tally { font-size: 13px; margin-bottom: 6px; }
+.buswin .acts { display: flex; gap: 8px; flex-wrap: wrap; }
 .buswin .go { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); padding: 8px 12px; cursor: pointer; }
 @media (max-width: 720px) { .buswin { position: fixed; top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 82vh; border-radius: 14px 14px 0 0;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); } }
@@ -382,6 +383,9 @@ let myLines = (() => {
 const lineCodes = () => myLines.map(l => l.code).sort(byCode);
 let active = new Set((store.get("bb.active", lineCodes()) || []).filter(isMine));
 let showAll = !!store.get("bb.all", false);
+// A shared link (?bussid=…) points at one bus: always show it, and open it once it appears in the feed
+const sharedId = (new URLSearchParams(location.search).get("bussid") || "").trim() || null;
+let sharedState = sharedId ? "waiting" : "done";   // waiting → (missing) → done
 const VIEWS = ["map", "diagram", "game", "3d"];
 let view = VIEWS.includes(store.get("bb.view", "map")) ? store.get("bb.view", "map") : "map";
 const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
@@ -820,7 +824,7 @@ function renderMap(now) {
     if (!v.location) continue;
     const code = v.line?.publicCode;
     const fav = isMine(code);
-    if (!(fav ? active.has(code) : showAll)) continue;
+    if (!(fav ? active.has(code) : showAll) && !(sharedId && v.vehicleId === sharedId)) continue;
     const g = tunnelGuess(v, now);
     const stale = isStale(v, now);
     const key = keyOf(v); seen.add(key);
@@ -2092,6 +2096,7 @@ async function poll() {
     }
     for (const code of lineCodes()) if (active.has(code)) loadRoute(code);
     render();
+    openShared();
     const inService = [...vehicles.values()].filter(v => !tripInfo(v, now).hidden).length;
     setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${inService} busser i trafikk`, "ok");
   } catch (e) {
@@ -2450,9 +2455,32 @@ function renderBus(now) {
       ${row("Selskap", v.operator?.name ? esc(v.operator.name) : v.operator?.operatorRef ? esc(v.operator.operatorRef) : "")}
       ${row("Linje", esc(`${code}${v.line?.lineName ? " " + v.line.lineName : ""}`))}
     </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>
-    <button class="go" type="button">Vis på kartet</button>`;
+    <div class="acts"><button class="go" type="button">Vis på kartet</button>
+    ${v.vehicleId ? `<button class="go share" type="button">Del denne bussen</button>` : ""}</div>`;
   win.querySelector(".x").onclick = closeBus;
   win.querySelector(".go").onclick = () => focusVehicle(busKey);
+  const sh = win.querySelector(".share");
+  if (sh) sh.onclick = () => shareBus(v);
+}
+function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}`; }
+async function shareBus(v) {
+  const url = shareUrl(v), code = v.line?.publicCode ?? "";
+  const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}. Følg bussen her:`;
+  if (navigator.share) {
+    try { await navigator.share({ title: `Buss ${code}`, text, url }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(url); toast("Lenken er kopiert."); }
+  catch { prompt("Kopier lenken:", url); }
+}
+function openShared() {
+  if (sharedState === "done") return;
+  const key = [...vehicles.keys()].find(k => vehicles.get(k).vehicleId === sharedId);
+  if (key) { sharedState = "done"; focusVehicle(key); openBus(key); return; }
+  if (sharedState === "waiting") {
+    sharedState = "missing";
+    toast(`Finner ikke buss ${sharedId} akkurat nå. Den kan være i en tunnel eller ute av trafikk. Siden fortsetter å lete.`);
+  }
 }
 
 loadTunnels();
