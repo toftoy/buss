@@ -19,6 +19,9 @@ header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 .xpbar { width: 90px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .xpbar i { display: block; height: 100%; background: var(--accent); }
 #map { min-height: 0; }
+.locate { width: 34px; height: 34px; display: grid; place-items: center; background: var(--panel); color: var(--fg); border: 0; cursor: pointer; padding: 0; }
+.locate.on { color: #2563eb; }
+.locate svg { width: 18px; height: 18px; }
 .panel { background: var(--panel); border-top: 1px solid var(--line); padding: 14px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 10px; }
 .big { font: 700 20px var(--display); width: 100%; padding: 16px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; cursor: pointer; }
 .row { display: flex; gap: 8px; } .row > * { flex: 1; }

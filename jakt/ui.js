@@ -28,12 +28,31 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, att
 const meMarker = L.circleMarker([0, 0], { radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb", fillOpacity: 1 });
 const busMarker = L.circleMarker([0, 0], { radius: 10, color: "#fff", weight: 3, fillColor: "#1f7a4d", fillOpacity: 1 });
 const treasureLayer = L.layerGroup().addTo(map);
+// Jump to the player: once on the first fix (unless they already moved the map), and on the button
+let centredOnce = false, wantCentre = false;
+map.on("dragstart", () => { centredOnce = true; });
+const centreOnMe = () => map.setView([me.lat, me.lon], Math.max(map.getZoom(), 16));
+const LocateControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const wrap = L.DomUtil.create("div", "leaflet-bar");
+    const b = L.DomUtil.create("button", "locate", wrap);
+    b.type = "button"; b.id = "locate"; b.title = "Vis min posisjon"; b.setAttribute("aria-label", "Vis min posisjon");
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>';
+    L.DomEvent.disableClickPropagation(wrap);
+    L.DomEvent.on(b, "click", () => { if (me) centreOnMe(); else wantCentre = true; });
+    return wrap;
+  }
+});
+new LocateControl().addTo(map);
 
 // ---------- Location ----------
 if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
   const next = { lat: p.coords.latitude, lon: p.coords.longitude };
   if (typeof p.coords.heading === "number" && !isNaN(p.coords.heading)) myHeading = p.coords.heading;
   me = next; meMarker.setLatLng([me.lat, me.lon]).addTo(map);
+  document.getElementById("locate")?.classList.add("on");
+  if (!centredOnce || wantCentre) { centredOnce = true; wantCentre = false; centreOnMe(); }
 }, () => { me = null; }, { enableHighAccuracy: true, maximumAge: 5000 });
 
 // ---------- Daily treasures and landmarks (cached) ----------
