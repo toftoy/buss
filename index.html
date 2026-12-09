@@ -127,6 +127,11 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .bus.minor .b { inset: 2px; font-size: 10px; border-width: 1px; }
 .bus.minor .arrow::before { border-width: 0 4px 5px; top: -2px; }
 .bus.stale { opacity: .45; }
+.bus-stop { position: relative; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+.bus-stop svg { position: relative; display: block; }
+.bus-stop .lead { position: absolute; height: 2px; margin-top: -1px; background: var(--c); transform-origin: 0 50%; border-radius: 1px; }
+.bus-stop.minor { opacity: .8; }
+.bus-stop.stale { opacity: .45; }
 .bus.tun .b { background: var(--panel); color: var(--c); border: 2px dashed var(--c); box-shadow: none; }
 .bus.queue .b { box-shadow: 0 0 0 3px var(--warn), 0 1px 4px rgba(0,0,0,.35); }
 .meta.queue { color: var(--warn); font-weight: 600; }
@@ -527,11 +532,16 @@ function nearestStop(code, p) {
   const pools = own.length ? own : [...routes.values()].flatMap(r => allPatterns(r).map(p => p.quays));
   if (!pools.length) return null;
   let best = null;
-  for (const qs of pools) for (const q of qs) { const d = dist(p, q.pos); if (!best || d < best.dist) best = { name: q.name, dist: d }; }
+  for (const qs of pools) for (const q of qs) { const d = dist(p, q.pos); if (!best || d < best.dist) best = { name: q.name, dist: d, pos: q.pos }; }
   return best;
 }
 function motionOf(v, now, g) {
   if (g && !g.overdue) return null;
+  // The bus itself reports that it is at a stop: trust that before any speed estimate
+  if (v.monitoredCall?.vehicleAtStop === true) {
+    const s = nearestStop(v.line?.publicCode, posOf(v));
+    return { state: "stop", kmh: null, span: null, flagged: true, stop: s && s.dist < 80 ? s.name : "", stopPos: s && s.dist < 80 ? s.pos : null };
+  }
   const h = history.get(keyOf(v));
   if (!h || h.track.length < 2) return v.inCongestion === true ? { state: "queue", flagged: true } : null;
   const last = h.track.at(-1);
@@ -545,7 +555,7 @@ function motionOf(v, now, g) {
   const kmh = d / span * 3.6;
   const stop = nearestStop(v.line?.publicCode, last.p);
   const atStop = stop && stop.dist < AT_STOP_M;
-  if (atStop && kmh < QUEUE_KMH) return { state: "stop", kmh, span, stop: stop.name };
+  if (atStop && kmh < QUEUE_KMH) return { state: "stop", kmh, span, stop: stop.name, stopPos: stop.pos };
   if (v.inCongestion === true) return { state: "queue", kmh, span, flagged: true };
   if (kmh < QUEUE_KMH && span >= QUEUE_MIN_S) return stop ? { state: "queue", kmh, span } : { state: "slow", kmh, span };
   return { state: "moving", kmh, span };
@@ -823,6 +833,37 @@ function iconFor(v, fav, stale, g, mo, trip) {
       ${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
   });
 }
+// Side-view bus with the doors open, placed beside its stop with a short line pointing at the stop.
+// The offset is in pixels, so it stays the same at every zoom level.
+function stopIconFor(v, fav, stale, stopPos, busPos) {
+  const code = v.line?.publicCode ?? "?";
+  const W = fav ? 46 : 32, H = fav ? 30 : 21, R = fav ? 30 : 21;
+  let ux = (busPos[1] - stopPos[1]) * Math.cos(stopPos[0] * Math.PI / 180), uy = -(busPos[0] - stopPos[0]);
+  let len = Math.hypot(ux, uy);
+  if (len < 3e-5) {                                   // bus on top of the stop: go to the left of its heading
+    const t = (typeof v.bearing === "number" ? v.bearing : 0) * Math.PI / 180;
+    ux = -Math.cos(t); uy = -Math.sin(t); len = 1;
+  }
+  ux /= len; uy /= len;
+  const ax = W / 2 - ux * R, ay = H / 2 - uy * R;      // where the stop is, in icon pixels
+  const fs = code.length > 2 ? 11 : 13;            // viewBox units, so the same for both sizes
+  return L.divIcon({
+    className: "",
+    iconSize: [W, H], iconAnchor: [ax, ay], popupAnchor: [W / 2 - ax, -ay],
+    html: `<div class="bus-stop ${fav ? "" : "minor"} ${stale ? "stale" : ""}" style="--c:${colorFor(code)};width:${W}px;height:${H}px">
+      <i class="lead" style="left:${ax}px;top:${ay}px;width:${R - Math.min(W, H) / 2 + 2}px;transform:rotate(${Math.atan2(uy, ux)}rad)"></i>
+      <svg viewBox="0 0 46 30" width="${W}" height="${H}" role="img" aria-label="Buss ${esc(code)} står ved holdeplassen med åpne dører">
+        <rect x="1.5" y="2" width="43" height="21" rx="5" fill="var(--c)" stroke="#fff" stroke-width="1.6"/>
+        <rect x="4.5" y="5" width="20" height="5" rx="1.5" fill="#fff" opacity=".45"/>
+        <rect x="30.5" y="5" width="8" height="18" fill="#26303a"/>
+        <path d="M30.5 5 L27 3.2 V24.5 L30.5 23z M38.5 5 L42 3.2 V24.5 L38.5 23z" fill="#fff" stroke="#26303a" stroke-width=".7"/>
+        <path d="M28.6 9 v9 M40.4 9 v9" stroke="var(--c)" stroke-width="1" opacity=".6"/>
+        <circle cx="8" cy="24.5" r="3.4" fill="#2b2b2b" stroke="#fff" stroke-width="1"/>
+        <circle cx="20.5" cy="24.5" r="3.4" fill="#2b2b2b" stroke="#fff" stroke-width="1"/>
+        <text x="14" y="20" text-anchor="middle" font-size="${fs}" font-weight="700" fill="#fff" font-family="var(--body)">${esc(code)}</text>
+      </svg></div>`
+  });
+}
 function tunnelText(g) {
   if (!g) return "";
   if (g.overdue) return `Ingen posisjon på ${fmtAge(g.quiet * 1000)} etter ${g.tunnel.name}`;
@@ -851,11 +892,14 @@ function renderMap(now) {
     const g = tunnelGuess(v, now);
     const stale = isStale(v, now);
     const key = keyOf(v); seen.add(key);
-    const pos = displayPos(v, g);
+    const mo = motionOf(v, now, g), trip = tripInfo(v, now);
+    // A bus standing at a stop is drawn beside it (away from the stop sign and its name), with open doors
+    const docked = mo?.state === "stop" && mo.stopPos && !trip.waiting;
+    const pos = docked ? mo.stopPos : displayPos(v, g);
     let m = markers.get(key);
     if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
     else m.setLatLng(pos);
-    m.setIcon(iconFor(v, fav, stale, g, motionOf(v, now, g), tripInfo(v, now)));
+    m.setIcon(docked ? stopIconFor(v, fav, stale, mo.stopPos, posOf(v)) : iconFor(v, fav, stale, g, mo, trip));
     if (m.getPopup()) m.setPopupContent(popupFor(v, g, now)); else m.bindPopup(popupFor(v, g, now));
   }
   for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
