@@ -141,3 +141,17 @@ tracks, and a bus following one, well away from the regular route, is marked "Om
 (list, map bubble, bus window, game HUD). All variants still count for tunnels, stops and termini;
 regular variants (e.g. a stop served in one direction only) are drawn. In 3D, shop and café icons are hidden
 (street names and public transport stops stay).
+
+## Bussjakt (bus game, phase 1)
+
+`jakt.html` is a mobile game: check in on the bus you're on ("Jeg er på bussen"), and the phone
+confirms you're following it using Entur real-time positions (within 120 m for 30 s and 150 m).
+Rides earn stop and landmark cards, daily treasures (the same 15 for everyone, seeded by date),
+stretches you "take" (strength = rides in the last 14 days), badges and levels. Zen mode (black
+screen, hold 2 s to leave) gives +25 %. Everything is stored on the phone (IndexedDB); the GPS
+track is never stored or sent. Design: `docs/superpowers/specs/2026-12-09-busspill-design.md`.
+
+Code: `jakt/geo.js`, `jakt/data.js`, `jakt/ride.js`, `jakt/game.js`, `jakt/store.js`, `jakt/ui.js`.
+Tests: `npm install`, then `npm test` (unit) and `npm run e2e` (browser, mocked data, fake GPS).
+On iPhone the page must stay open with the screen on during a ride (web pages get no GPS in the
+background).
