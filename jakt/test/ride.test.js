@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RIDE, candidates, startRide, stepRide, endRide, setZen, atTerminus, segmentKey, summarize } from "../ride.js";
+import { RIDE, candidates, startRide, stepRide, endRide, setZen, atTerminus, segmentKey, summarize, expireIfStale } from "../ride.js";
 import { parsePatterns } from "../data.js";
 
 // A straight line north along lon 5.33 with 5 stops 500 m apart
@@ -90,4 +90,104 @@ test("summarize: stops and segments passed while confirmed, with zen flags", () 
   assert.equal(s.allZen, false);
   assert.equal(segmentKey("27", "S2", "S1"), segmentKey("27", "S1", "S2"));
   assert.ok(s.path.length > 10 && s.path.every(p => "zen" in p));
+});
+
+// --- final-review fixes ---
+const M = 1 / 110540;   // one metre of latitude in degrees (roughly)
+
+test("lagging bus positions: speed × lag is tolerated, so a fresh ride on a fast road is not 'left' (finding 1)", () => {
+  // 40 km/h ≈ 11 m/s; the feed's position is 13.5 s old, so the player is ~150 m ahead of it
+  let { ride } = rideAlong(startRide(bus(60.39), 0), 4);
+  assert.equal(ride.state, "confirmed");
+  let t = 40000, lat = 60.392, r = { ride };
+  for (let i = 1; i <= 6; i++) {
+    lat += 110 * M; t += 10000;
+    r = stepRide(r.ride, { now: t, me: { lat: lat + 150 * M, lon: 5.3301 }, bus: bus(lat, { updated: t - 13500 }), atTerminus: false });
+    assert.notEqual(r.event, "miss", `step ${i}`);
+  }
+  assert.equal(r.ride.state, "confirmed");
+  assert.ok(r.ride.busSpeed > 10 && r.ride.busSpeed < 12, String(r.ride.busSpeed));
+});
+
+test("lag tolerance is capped: a very old position does not hide that the player left (finding 1)", () => {
+  let { ride } = rideAlong(startRide(bus(60.39), 0), 4);
+  let t = 40000, lat = 60.392, r = { ride };
+  for (let i = 1; i <= 3; i++) {
+    lat += 220 * M; t += 10000;   // 80 km/h, position 10 minutes old, player 1 km away
+    r = stepRide(r.ride, { now: t, me: { lat: lat + 1000 * M, lon: 5.3301 }, bus: bus(lat, { updated: t - 600000 }), atTerminus: false });
+  }
+  assert.equal(r.event, "ended");
+  assert.equal(r.ride.endReason, "left");
+});
+
+test("candidates: a lagging bus counts within 80 m plus speed × lag (finding 1)", () => {
+  const me = { lat: 60.39, lon: 5.3301 }, now = 1e12;
+  const v = bus(60.39 + 140 * M, { updated: now - 15000 });   // ~140 m away, 15 s old
+  assert.equal(candidates(me, [v], null).length, 0, "without now: plain 80 m");
+  assert.equal(candidates(me, [{ ...v, updated: now }], null, now).length, 0, "fresh position: plain 80 m");
+  const c = candidates(me, [v], null, now);
+  assert.equal(c.length, 1);
+  assert.ok(c[0].distance > 130, "distance shown is the real one");
+  assert.equal(candidates(me, [bus(60.39 + 400 * M, { updated: now - 600000 })], null, now).length, 0, "capped");
+});
+
+test("a bus frozen in place for more than STILL_MAX_MS no longer excuses misses (finding 2)", () => {
+  let { ride } = rideAlong(startRide(bus(60.39), 0), 4);
+  let t = 40000, r = { ride };
+  const off = { lat: 60.392 + 500 * M, lon: 5.3301 };   // player got off and walked away
+  // a few minutes of frozen bus: still uncertain, not ended (could be a tunnel or a queue)
+  while (t < 40000 + RIDE.STILL_MAX_MS - 10000) { t += 10000; r = stepRide(r.ride, { now: t, me: off, bus: bus(60.392), atTerminus: false }); assert.equal(r.event, "uncertain"); }
+  // after that, misses count and the ride ends after MAX_MISSES polls
+  const events = [];
+  for (let i = 0; i < 6 && r.ride.state !== "ended"; i++) { t += 10000; r = stepRide(r.ride, { now: t, me: off, bus: bus(60.392), atTerminus: false }); events.push(r.event); }
+  assert.equal(r.ride.state, "ended");
+  assert.equal(r.ride.endReason, "left");
+  assert.ok(events.length <= RIDE.MAX_MISSES + 1, events.join());
+  // standing next to a frozen bus for a long time (queue) is fine
+  ({ ride } = rideAlong(startRide(bus(60.39), 0), 4)); t = 40000; r = { ride };
+  for (let i = 0; i < 60; i++) { t += 10000; r = stepRide(r.ride, { now: t, me: { lat: 60.392, lon: 5.3301 }, bus: bus(60.392), atTerminus: false }); }
+  assert.equal(r.ride.state, "confirmed");
+});
+
+test("standing next to a waiting bus with GPS jitter does not confirm the ride (finding 3)", () => {
+  let r = { ride: startRide(bus(60.39), 0) };
+  for (let i = 0; i <= 18; i++) {   // 3 minutes, the phone jumps ±25 m every poll
+    const me = { lat: 60.39 + (i % 2 ? 25 : -25) * M, lon: 5.3301 };
+    r = stepRide(r.ride, { now: i * 10000, me, bus: bus(60.39), atTerminus: false });
+  }
+  assert.equal(r.ride.state, "pending");
+  assert.equal(r.ride.followM, 0);
+});
+
+test("followM counts the bus's movement while the player is near it (finding 3)", () => {
+  // the phone's GPS barely moves (bad fix), but the bus drives 55 m per poll with the player next to it
+  let r = { ride: startRide(bus(60.39), 0) };
+  for (let i = 0; i <= 3; i++) r = stepRide(r.ride, { now: i * 10000, me: { lat: 60.3908, lon: 5.3301 }, bus: bus(60.39 + i * 0.0005), atTerminus: false });
+  assert.equal(r.ride.state, "confirmed");
+  assert.ok(r.ride.followM > 150 && r.ride.followM < 180, String(r.ride.followM));
+});
+
+test("patterns without quays or shape don't break atTerminus or summarize (finding 7)", () => {
+  const broken = { id: "X", line: "27", direction: "", trips: 1, quays: [], xy: [], cum: [] };
+  assert.equal(atTerminus(bus(60.408), [broken]), false);
+  assert.equal(atTerminus(bus(60.408), [broken, ...patterns]), true);
+  const { ride } = rideAlong(startRide(bus(60.39), 0), 30);
+  const s = summarize(endRide(ride, 300000, "manual"), [broken, ...patterns]);
+  assert.ok(s.stops.length >= 3, JSON.stringify(s.stops));
+  assert.doesNotThrow(() => summarize(endRide(ride, 300000, "manual"), [broken]));
+});
+
+test("expireIfStale: a ride not stepped for over RESUME_MAX_MS ends where it was last seen (finding 5)", () => {
+  const { ride } = rideAlong(startRide(bus(60.39), 0), 6);   // last step at 60 s
+  assert.equal(expireIfStale(ride, 60000 + RIDE.RESUME_MAX_MS), ride);
+  const e = expireIfStale(ride, 60000 + RIDE.RESUME_MAX_MS + 1);
+  assert.equal(e.state, "ended");
+  assert.equal(e.endedAt, 60000);
+  assert.equal(e.endReason, "stale");
+  const fresh = startRide(bus(60.39), 1000);   // never stepped: counts from startedAt
+  assert.equal(expireIfStale(fresh, 1000 + RIDE.RESUME_MAX_MS + 1).endedAt, 1000);
+});
+
+test("startRide keeps the line's lineRef so route data can be re-fetched (finding 7)", () => {
+  assert.equal(startRide(bus(60.39), 0).lineRef, "SKY:Line:27");
 });

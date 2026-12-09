@@ -2,25 +2,49 @@
 // Pure state machine: every function returns a new ride object.
 import { dist, bearing, angleDiff, project } from "./geo.js";
 
-export const RIDE = { CANDIDATE_M: 80, FOLLOW_M: 120, CONFIRM_MS: 30000, CONFIRM_MOVE_M: 150, MAX_MISSES: 3, FROZEN_MS: 40000, TUNNEL_JUMP_M: 800 };
+export const RIDE = {
+  CANDIDATE_M: 80, FOLLOW_M: 120, CONFIRM_MS: 30000, CONFIRM_MOVE_M: 150, MAX_MISSES: 3, FROZEN_MS: 40000, TUNNEL_JUMP_M: 800,
+  STILL_M: 15,                  // the bus's position moved less than this since the last update: it stands still
+  // The feed's positions lag (median ~13.5 s for buses in service), so the real bus is up to speed × lag
+  // further on. That much extra distance is tolerated, within these caps:
+  LAG_MAX_MS: 30000,            // lag counted at most 30 s; older positions add no more slack
+  MAX_BUS_MPS: 25,              // speed estimate capped at 25 m/s (90 km/h)
+  ASSUMED_MPS: 8,               // speed when there is no estimate yet (check-in, first poll): ~30 km/h
+  LAG_SLACK_MAX_M: 250,         // following: at most FOLLOW_M + 250 m
+  CANDIDATE_SLACK_MAX_M: 120,   // check-in: at most CANDIDATE_M + 120 m
+  STILL_MAX_MS: 5 * 60000,      // a bus standing still excuses misses for at most 5 min (some freeze for half an hour)
+  RESUME_MAX_MS: 10 * 60000     // a ride not updated for 10 min (page closed) is over when the page opens again
+};
 const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9æøå]/g, "");
 
-export function candidates(me, vehicles, myHeading = null) {
+// Extra metres to tolerate because the position was reported `now - bus.updated` ago and the bus
+// has driven on since. Without `now` or a timestamp, no slack.
+export function lagSlack(bus, now, speed, maxM) {
+  const lag = now != null && bus.updated > 0 && now > bus.updated ? Math.min(now - bus.updated, RIDE.LAG_MAX_MS) : 0;
+  return Math.min(maxM, (speed ?? RIDE.ASSUMED_MPS) * lag / 1000);
+}
+
+export function candidates(me, vehicles, myHeading = null, now = null) {
   return vehicles
     .map(vehicle => ({ vehicle, distance: dist(me, vehicle) }))
-    .filter(c => c.distance <= RIDE.CANDIDATE_M)
+    .filter(c => c.distance <= RIDE.CANDIDATE_M + lagSlack(c.vehicle, now, null, RIDE.CANDIDATE_SLACK_MAX_M))
     .map(c => ({ ...c, score: c.distance + (myHeading != null && c.vehicle.bearing != null && angleDiff(myHeading, c.vehicle.bearing) > 90 ? 60 : 0) }))
     .sort((a, b) => a.score - b.score)
     .map(({ vehicle, distance }) => ({ vehicle, distance }));
 }
 
 export function startRide(vehicle, now) {
-  return { id: `${now}-${vehicle.vehicleId}`, vehicleId: vehicle.vehicleId, line: vehicle.line, dest: vehicle.dest, startedAt: now,
-    state: "pending", followMs: 0, followM: 0, misses: 0, lastMe: null, lastBus: null, lastStepAt: null,
+  return { id: `${now}-${vehicle.vehicleId}`, vehicleId: vehicle.vehicleId, line: vehicle.line, lineRef: vehicle.lineRef || "", dest: vehicle.dest, startedAt: now,
+    state: "pending", followMs: 0, followM: 0, misses: 0, lastMe: null, lastBus: null, lastBusUpdated: null, busSpeed: null, lastStepAt: null,
     busStillSince: null, frozenFrom: null, tunnelPassages: 0, zen: false, samples: [], endedAt: null, endReason: null };
 }
 export const endRide = (ride, now, reason) => ride.state === "ended" ? ride : { ...ride, state: "ended", endedAt: now, endReason: reason };
 export const setZen = (ride, on) => ({ ...ride, zen: !!on });
+// A ride left alone (page closed) for over RESUME_MAX_MS is over: it ends where it was last seen.
+export function expireIfStale(ride, now) {
+  const last = ride.lastStepAt ?? ride.startedAt;
+  return ride.state !== "ended" && now - last > RIDE.RESUME_MAX_MS ? endRide(ride, last, "stale") : ride;
+}
 
 export function stepRide(ride, { now, me, bus, atTerminus }) {
   if (ride.state === "ended") return { ride, event: null };
@@ -31,18 +55,24 @@ export function stepRide(ride, { now, me, bus, atTerminus }) {
   // misses don't count: the player may be fine. If it stood still for 40 s and then reappears
   // far away, it went through a tunnel.
   const moved = r.lastBus ? dist(busPt, r.lastBus) : Infinity;
-  if (moved < 15) { if (r.busStillSince == null) { r.busStillSince = r.lastStepAt ?? now; r.frozenFrom = r.lastBus; } }
+  // The bus's speed, from its own last two reports (for the lag tolerance)
+  if (r.lastBus && r.lastBusUpdated > 0 && bus.updated > r.lastBusUpdated)
+    r.busSpeed = Math.min(RIDE.MAX_BUS_MPS, moved / ((bus.updated - r.lastBusUpdated) / 1000));
+  if (moved < RIDE.STILL_M) { if (r.busStillSince == null) { r.busStillSince = r.lastStepAt ?? now; r.frozenFrom = r.lastBus; } }
   else {
     if (r.frozenFrom && r.busStillSince != null && now - r.busStillSince >= RIDE.FROZEN_MS && dist(busPt, r.frozenFrom) >= RIDE.TUNNEL_JUMP_M) r.tunnelPassages++;
     r.busStillSince = null; r.frozenFrom = null;
   }
-  const still = r.busStillSince != null;
+  // Standing still excuses misses only for STILL_MAX_MS: some buses report one position for half an hour.
+  const still = r.busStillSince != null && now - r.busStillSince < RIDE.STILL_MAX_MS;
   let event = null;
-  const near = me && dist(me, busPt) <= RIDE.FOLLOW_M;
+  const near = me && dist(me, busPt) <= RIDE.FOLLOW_M + lagSlack(bus, now, r.busSpeed, RIDE.LAG_SLACK_MAX_M);
   if (near) {
     r.misses = 0;
     if (r.lastStepAt != null) r.followMs += now - r.lastStepAt;
-    if (r.lastMe) r.followM += dist(me, r.lastMe);
+    // Distance followed = how far the BUS drove with the player near it (the phone's GPS jitters
+    // 10–30 m per fix, which would add up next to a waiting bus).
+    if (moved >= RIDE.STILL_M && moved !== Infinity) r.followM += moved;
     if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; }
   } else if (still || !me) event = "uncertain";
   else {
@@ -50,14 +80,14 @@ export function stepRide(ride, { now, me, bus, atTerminus }) {
     if (r.misses >= RIDE.MAX_MISSES) return { ride: { ...r, state: "ended", endedAt: now, endReason: "left", lastStepAt: now }, event: "ended" };
   }
   if (r.state === "confirmed") r.samples = [...r.samples, { t: now, lat: bus.lat, lon: bus.lon, zen: r.zen }];
-  r.lastMe = me || r.lastMe; r.lastBus = busPt; r.lastStepAt = now;
+  r.lastMe = me || r.lastMe; r.lastBus = busPt; r.lastBusUpdated = bus.updated || null; r.lastStepAt = now;
   if (atTerminus && r.state === "confirmed") return { ride: { ...r, state: "ended", endedAt: now, endReason: "terminus" }, event: "ended" };
   return { ride: r, event };
 }
 
 export function atTerminus(bus, patterns) {
   const dest = norm(bus.dest);
-  return patterns.some(p => { const last = p.quays.at(-1); const n = norm(last.name);
+  return patterns.some(p => { const last = p.quays.at(-1); if (!last) return false; const n = norm(last.name);
     return n && dest && (n.startsWith(dest) || dest.startsWith(n)) && dist(bus, last) < 150; });
 }
 
@@ -71,6 +101,7 @@ export function summarize(ride, patterns) {
   if (ride.samples.length < 2) return base;
   let best = null;
   for (const p of patterns) {
+    if (!p.quays?.length || !(p.xy?.length >= 2)) continue;   // broken route data
     const pr = ride.samples.map(s => project(s, p.xy, p.cum));
     const mean = pr.reduce((a, x) => a + x.dist, 0) / pr.length;
     if (!best || mean < best.mean) best = { p, pr, mean };

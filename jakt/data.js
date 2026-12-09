@@ -42,11 +42,13 @@ export async function fetchVehicles(fetchImpl = fetch) {
 // Route variants of a line. Variants with under 15 % of the busiest variant's trips are detours.
 export function parsePatterns(lineJson) {
   const line = lineJson?.data?.line;
-  const pats = (line?.journeyPatterns || []).filter(p => (p.quays || []).length > 1);
+  // Quays without a position are dropped first, so every pattern kept has at least two located quays
+  const pats = (line?.journeyPatterns || []).map(p => ({ ...p, quays: (p.quays || []).filter(q => q.latitude != null && q.longitude != null) }))
+    .filter(p => p.quays.length > 1);
   const trips = p => Array.isArray(p.serviceJourneys) ? p.serviceJourneys.length : null;
   const most = Math.max(1, ...pats.map(p => trips(p) ?? 0));
   return pats.filter(p => trips(p) == null || trips(p) >= most * 0.15).map(p => {
-    const quays = p.quays.filter(q => q.latitude != null).map(q => ({
+    const quays = p.quays.map(q => ({
       id: q.id, stopPlaceId: q.stopPlace?.id || q.id, name: q.stopPlace?.name || q.name, lat: q.latitude, lon: q.longitude, d: 0 }));
     let shape = p.pointsOnLink?.points ? decodePolyline(p.pointsOnLink.points) : [];
     if (shape.length < 2) shape = quays.map(q => ({ lat: q.lat, lon: q.lon }));

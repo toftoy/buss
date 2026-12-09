@@ -66,3 +66,12 @@ test("parseBusStops, parseLandmarks, parseStopLineCounts", () => {
     { id: "S2", quays: [{ lines: [] }] }
   ] } }), { S1: 3, S2: 0 });
 });
+
+test("parsePatterns drops patterns left with under two located quays (finding 7)", () => {
+  const q = (id, lat) => ({ id, name: id, latitude: lat, longitude: lat == null ? null : 5.33, stopPlace: { id: "S" + id, name: id } });
+  const line = { data: { line: { publicCode: "27", journeyPatterns: [
+    { id: "OK", quays: [q("A", 60.39), q("B", 60.40)], pointsOnLink: null, serviceJourneys: [{ id: "x" }] },
+    { id: "BAD", quays: [q("C", null), q("D", null), q("E", 60.40)], pointsOnLink: null, serviceJourneys: [{ id: "y" }] }
+  ] } } };
+  assert.deepEqual(parsePatterns(line).map(p => p.id), ["OK"]);
+});
