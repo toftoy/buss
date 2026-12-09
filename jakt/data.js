@@ -91,6 +91,10 @@ export async function fetchLandmarks(bbox = BERGEN_BBOX, fetchImpl = fetch) {
   return parseLandmarks(await res.json());
 }
 
+// Wait before retry n (1, 2, …) of a failed background fetch: 60 s, doubling, at most 10 min
+export const RETRY_MAX = 5;
+export const backoffMs = n => Math.min(60000 * 2 ** Math.max(0, n - 1), 600000);
+
 // How many lines serve each stop place (for card rarity)
 export function parseStopLineCounts(json) {
   const out = {};

@@ -1,5 +1,5 @@
 // Screens and wiring for Bussjakt.
-import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts } from "./data.js";
+import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, backoffMs, RETRY_MAX } from "./data.js";
 import { candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, level, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { openStore } from "./store.js";
@@ -81,14 +81,23 @@ if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
 const uniqueById = list => [...new Map(list.map(x => [x.id, x])).values()];
 // Landmarks: fetched in the background when the player comes into a cell, so ending a ride never
 // waits on Overpass. Scoring uses what is cached for the ride's cells (possibly none yet).
-const landmarkFetches = new Map();   // cell key -> promise
+// Per cell: { busy, done, fails, next }. A failed fetch (429, timeout, reset) waits backoffMs
+// before the next try, and a cell gets at most RETRY_MAX tries per page load: GPS fixes come
+// every few seconds and must not turn into one Overpass request each.
+const landmarkTries = new Map();
 function prefetchLandmarks(p) {
   const c = cellOf(p), k = cellKey(c);
-  if (landmarkFetches.has(k)) return;
-  landmarkFetches.set(k, (async () => {
-    if (await store.getCache("landmarks:" + k)) return;
-    try { await store.setCache("landmarks:" + k, await fetchLandmarks(cellBox(c)), WEEK); } catch { landmarkFetches.delete(k); }   // try again on a later fix
-  })());
+  const t = landmarkTries.get(k) || { busy: false, done: false, fails: 0, next: 0 };
+  landmarkTries.set(k, t);
+  if (t.busy || t.done || t.fails >= RETRY_MAX || Date.now() < t.next) return;
+  t.busy = true;
+  (async () => {
+    try {
+      if (!(await store.getCache("landmarks:" + k))) await store.setCache("landmarks:" + k, await fetchLandmarks(cellBox(c)), WEEK);
+      t.done = true;
+    } catch { t.fails++; t.next = Date.now() + backoffMs(t.fails); }
+    finally { t.busy = false; }
+  })();
 }
 async function cachedLandmarks(pts) {
   const keys = [...new Set(pts.filter(Boolean).map(p => cellKey(cellOf(p))))], out = [];

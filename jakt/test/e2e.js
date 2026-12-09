@@ -354,6 +354,21 @@ t("page: after a ride ends without GPS, today's treasures are drawn around the p
   await expectSoon(async () => (await shownNow()) === before - found);   // redrawn: the found ones are gone
 });
 
+t("page: a failing Overpass gets a bounded number of landmark requests, however many GPS fixes", async ({ page, context, url }) => {
+  await setupPage({ page, context, url }, { busLat: () => 60.39 });
+  let calls = 0;
+  await page.route("**/overpass-api.de/**", r => { calls++; r.fulfill({ status: 429, body: "slow down" }); });
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.clock.install();
+  await page.goto(url + "jakt.html");
+  for (let i = 0; i < 60; i++) {                            // 60 fixes over 30 min, same cell
+    await context.setGeolocation({ latitude: 60.3905 + (i % 2) * 0.0002, longitude: 5.3301 });
+    await page.clock.runFor(30000);
+    await page.waitForTimeout(20);
+  }
+  assert.ok(calls >= 2 && calls <= 5, `${calls} Overpass requests`);
+});
+
 t("page: no storage shows a message instead of a blank page", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 60.39 });
   await page.addInitScript(() => { indexedDB.open = () => { throw new Error("blocked"); }; });

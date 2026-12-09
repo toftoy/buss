@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts, fetchVehicles } from "../data.js";
+import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts, fetchVehicles, backoffMs, RETRY_MAX } from "../data.js";
 
 const veh = (id, status, updated, extra = {}) => ({
   vehicleId: id, vehicleStatus: status, lastUpdated: updated, destinationName: "Åsane terminal", bearing: 10,
@@ -93,4 +93,9 @@ test("parsePatterns measures distances along the route right in Tromsø (local p
   const want = 2 * 2 * 6371000 * Math.asin(Math.cos(69.65 * Math.PI / 180) * Math.sin(0.01 * Math.PI / 180));   // haversine, 0.04° east
   assert.ok(Math.abs(p.quays[2].d - want) < 3, `${p.quays[2].d} vs ${want}`);
   assert.ok(Math.abs(p.origin.lat - 69.65) < 0.01);
+});
+
+test("backoffMs: 60 s, doubling, capped at 10 min; at most 5 tries", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(backoffMs), [60000, 120000, 240000, 480000, 600000, 600000, 600000]);
+  assert.equal(RETRY_MAX, 5);
 });
