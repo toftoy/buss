@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>store test</title>
+<script type="module">
+  import { openStore } from "../store.js";
+  window.runStoreTest = async () => {
+    const s = await openStore("jakt-test-" + Math.random());
+    const out = {};
+    out.empty = await s.getState();
+    await s.saveState({ xp: 5 }); out.state = await s.getState();
+    await s.addRide({ id: "a", endedAt: 1 }); await s.addRide({ id: "b", endedAt: 2 });
+    out.rides = (await s.listRides()).map(r => r.id);
+    await s.setActive({ id: "r" }); out.active = await s.getActive();
+    await s.setActive(null); out.activeAfter = await s.getActive();
+    await s.setCache("k", [1, 2], 60000); out.cache = await s.getCache("k");
+    await s.setCache("old", 1, -1); out.expired = await s.getCache("old");
+    return out;
+  };
+</script>
