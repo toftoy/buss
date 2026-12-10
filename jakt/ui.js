@@ -258,7 +258,8 @@ async function loadGeo() {
   return geo ||= g;
 }
 async function refreshExplore() {
-  explored = exploredModel(await loadGeo(), state, Date.now());
+  let g; try { g = await loadGeo(); } catch { return; }   // storage failure: keep the fog as it was
+  explored = exploredModel(g, state, Date.now());
   mv.setStretches(explored.lines);
   liveSig = null; mv.setExplore(explored, liveExplored(null)); showLive();
   coinSig = null; refreshCoins(); refreshLandmarks();
