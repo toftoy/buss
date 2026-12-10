@@ -270,6 +270,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       if (p) { meMarker.setLngLat([p.lon, p.lat]); if (!meShown) { meMarker.addTo(map); meShown = true; } }
       else if (meShown) { meMarker.remove(); meShown = false; }
     },
+    setMeStale(stale) { meMarker.getElement().classList.toggle("stale", !!stale); },   // no fresh fix: grey
     setBus(b, o) {
       if (!b) { busMarker?.remove(); busMarker = null; busKey = null; return; }
       if (!busMarker) busMarker = marker("").setLngLat([b.lon, b.lat]).addTo(map);

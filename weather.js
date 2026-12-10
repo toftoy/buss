@@ -104,6 +104,25 @@
     return sw ? sv / sw : 0;
   }
 
+  // ---------- Clouds and showers (3D view) ----------
+  // How far the wind has carried something in `seconds`: metres { x: east, y: north }. windFrom is
+  // where the wind comes from (degrees, meteorological), so it moves towards windFrom + 180°.
+  function driftOf(windFrom, windSpeed, seconds) {
+    if (windFrom == null || !(windSpeed > 0)) return { x: 0, y: 0 };
+    const to = rad(windFrom + 180), d = windSpeed * seconds;
+    return { x: Math.sin(to) * d, y: Math.cos(to) * d };
+  }
+  // Cloud shadow coverage (0..1) for a cell summary: none in fog (no sun to cast them, and the fog
+  // pass already greys the view); at least 0.8 where it is precipitating (the shower's own cloud).
+  function shadeCover(s) {
+    if (!s || s.fog) return 0;
+    const c = Math.max(0, Math.min(1, s.cloud ?? 0.5));
+    return s.rate >= WET ? Math.max(c, 0.8) : c;
+  }
+  // Strength (0..1) of the rain shafts drawn for a cell: 0 when dry (below WET), 0.35 at 0.1 mm/h,
+  // 1 from 4 mm/h
+  const showerOf = s => !s || !(s.rate >= WET) ? 0 : Math.min(1, 0.35 + 0.65 * Math.sqrt((s.rate - WET) / (4 - WET)));
+
   // ---------- Parsing ----------
   // Compact summary of one cell: { src, t, rate, windFrom, windSpeed, symbol, cloud, fog, kind, series: [{ t, r }] }
   function parseNowcast(json, now = Date.now()) {
@@ -316,6 +335,6 @@
     };
   }
 
-  globalThis.Weather = { GRID, WIDE_KM, WET, cellOf, distKm, samplePoints, solarPosition, daylight, rateToDensity, precipKind, cloudOfSymbol, idw,
+  globalThis.Weather = { GRID, WIDE_KM, WET, cellOf, distKm, samplePoints, solarPosition, daylight, rateToDensity, precipKind, cloudOfSymbol, idw, driftOf, shadeCover, showerOf,
     parseNowcast, parseForecast, changeText, conditionText, chipText, tempText, skyFor, createFetcher, osloTime };
 })();

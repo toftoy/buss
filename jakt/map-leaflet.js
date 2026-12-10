@@ -37,6 +37,7 @@ export function createLeafletMap(el, { centre, zoom }) {
     getZoom: () => map.getZoom(),
     setView: (p, z) => auto(() => map.setView([p.lat, p.lon], z, { animate: false })),
     setMe(p) { if (p) meMarker.setLatLng([p.lat, p.lon]).addTo(map); else meMarker.remove(); },
+    setMeStale(stale) { meMarker.setStyle({ fillColor: stale ? "#9ca3af" : "#2563eb" }); },   // no fresh fix: grey
     setBus(b, o) {
       if (!b) { busMarker.remove(); busKey = null; return; }
       const key = [o.line, o.colour, b.bearing, o.withMe].join("|");

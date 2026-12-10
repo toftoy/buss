@@ -60,7 +60,7 @@ const loadFile = (src, ms = LOAD_MS) => new Promise((resolve, reject) => {
   document.head.append(el);
 });
 // No map (still loading, or offline and no Leaflet): the game works without one
-const noMap = () => ({ kind: "none", on() {}, getZoom: () => 14, setView() {}, setMe() {}, setBus() {}, setRideLines() {}, setRideStops() {}, clearRide() {}, follow() {},
+const noMap = () => ({ kind: "none", on() {}, getZoom: () => 14, setView() {}, setMe() {}, setMeStale() {}, setBus() {}, setRideLines() {}, setRideStops() {}, clearRide() {}, follow() {},
   setTreasures() {}, setStretches() {}, setExplore() {}, setCoins() {}, setLandmarks() {}, destroy() {} });
 const mapCentre = () => me || lastBus || { lat: region().centre[0], lon: region().centre[1] };
 // Each map gets its own box in #map, so a fallback can be built while the failed one is still there
@@ -93,7 +93,7 @@ function adoptMap() {
   mv.destroy(); mv = nextMap; nextMap = null;
   mv.on("*", onMapEvent);
   coinSig = liveSig = chestSig = null; drawnSig = null;
-  showMe(); if (me && !(ride && following)) centreOnMe();
+  showMe(); markStale(); if (me && !(ride && following)) centreOnMe();
   drawTreasures(); refreshExplore(); drawRide();
 }
 useMap(gameMap());
@@ -115,7 +115,33 @@ $("follow").onclick = () => { following = true; followBtn(); if (lastBus) mv.set
 const followBtn = () => { $("follow").hidden = !ride || following; };
 
 // ---------- Location ----------
-if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
+// iOS WebKit can stop delivering fixes (after the page was hidden, or after a timeout error) without
+// telling us, which left the dot standing at the stop. So: remember when the last fix came, restart the
+// watch when it goes quiet or the page comes back, and grey the dot out while it is stale.
+const GPS_STALE_MS = 30000, GPS_RESTART_MS = 20000;
+let lastFixAt = 0, watchId = null, gpsDenied = false;
+const freshMe = () => me && Date.now() - lastFixAt <= GPS_STALE_MS ? me : null;
+function markStale() {
+  const stale = !!me && Date.now() - lastFixAt > GPS_STALE_MS;
+  mv.setMeStale(stale);   // the dot goes grey on either map
+  return stale;
+}
+function startWatch() {
+  if (!("geolocation" in navigator) || gpsDenied) return;
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+}
+function onFixError(e) {
+  if (e?.code === 1) { gpsDenied = true; me = null; showMe(); return; }   // permission denied: no dot at all
+  markStale();   // timeout / unavailable: keep the last fix on the map, but grey; the watchdog restarts the watch
+}
+setInterval(() => {
+  if (document.hidden) return;
+  markStale();
+  if (Date.now() - lastFixAt > GPS_RESTART_MS) startWatch();
+}, 10000);
+function onFix(p) {
+  lastFixAt = Date.now();
   const next = { lat: p.coords.latitude, lon: p.coords.longitude };
   if (typeof p.coords.heading === "number" && !isNaN(p.coords.heading)) myHeading = p.coords.heading;
   me = next; showMe();
@@ -128,7 +154,10 @@ if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
   }
   pinHere(me); prefetchLandmarks(me);
   if (treasureSig() !== drawnSig) drawTreasures();   // first fix, a new day, or moved to another area
-}, () => { me = null; }, { enableHighAccuracy: true, maximumAge: 5000 });
+  markStale();
+  if (ride) showRide();   // clears «Venter på GPS» at once
+}
+startWatch();
 
 // ---------- Daily treasures and landmarks (cached per grid cell) ----------
 // Only the cell around the player is fetched (cell + ~6 km, cached a week), never a whole region.
@@ -305,7 +334,7 @@ async function begin(vehicle) {
   keepAwake();
   drawRide(); showRide();
 }
-const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: ["På bussen ✓", "ok"], uncertain: ["Mister bussen litt av syne …", "warn"], paused: ["Venter på sanntid …", "warn"] };
+const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: ["På bussen ✓", "ok"], uncertain: ["Mister bussen litt av syne …", "warn"], paused: ["Venter på sanntid …", "warn"], gps: ["Venter på GPS-posisjonen din …", "warn"] };
 function onBus() { return ride?.state === "confirmed"; }
 // Line colour from Entur when the area has one (most don't), else the accent
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -323,7 +352,7 @@ const plural = (n, one, many) => pluralOf(n, one, many, x => `<b>${x}</b>`);
 // (aria-live off: the toasts announce what was earned, not every tick of the counter).
 function showRide() {
   if (!ride) return;
-  const warn = lastEvent === "uncertain" || lastEvent === "miss" ? "uncertain" : lastEvent === "paused" ? "paused" : null;
+  const warn = !gpsDenied && !freshMe() ? "gps" : lastEvent === "uncertain" || lastEvent === "miss" ? "uncertain" : lastEvent === "paused" ? "paused" : null;
   const pending = ride.state !== "confirmed", shape = [ride.id, ride.state, warn, zenNote, lineColour()].join("|");
   if (panel.dataset.shape !== shape || !$("hud")) {
     panel.dataset.shape = shape;
@@ -485,7 +514,7 @@ async function pollOnce() {
   const bus = vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
   const gap = hiddenGap && ride.zen, before = ride.samples.length;
-  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me, bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
+  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me: freshMe(), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
   if (bus) lastBus = bus;
@@ -536,6 +565,7 @@ async function finish(ended) {
 async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { wakeLock = null; } }
 function releaseAwake() { wakeLock?.release?.(); wakeLock = null; }
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - lastFixAt > 5000) startWatch();   // WebKit may have dropped the watch while hidden
   if (!ride) return;
   if (document.hidden) { hiddenGap = true; return; }   // the ride pauses; no zen bonus for this part
   keepAwake(); poll();

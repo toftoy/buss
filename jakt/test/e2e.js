@@ -679,6 +679,30 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   assert.equal(await page.locator(".rbus").count(), 0);
 }, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }, { needsGl: true });
 
+t("game map: a stale GPS dot turns grey, and with location denied there is no dot", async env => {
+  const { page } = env;
+  await setupPage(env, { busLat: () => 60.45, gl: true });
+  // a hand-driven geolocation and clock skew: fixes, errors and «30 s without a fix» on demand
+  await page.addInitScript(() => {
+    const now = Date.now; window.__skew = 0; Date.now = () => now() + window.__skew;
+    let cb = null;
+    Object.defineProperty(navigator, "geolocation", { value: { watchPosition: (ok, err) => { cb = { ok, err }; return 1; }, clearWatch() {} } });
+    window.__fix = (lat, lon) => cb.ok({ coords: { latitude: lat, longitude: lon, heading: null } });
+    window.__fixError = code => cb.err({ code });
+  });
+  await page.goto(env.url + "jakt.html");
+  await glReady(page);
+  await page.evaluate(() => window.__fix(60.3905, 5.3301));
+  await page.locator(".medot:not(.stale)").waitFor();
+  await page.evaluate(() => { window.__skew = 60000; window.__fixError(3); });   // a timeout a minute after the last fix
+  await page.locator(".medot.stale").waitFor();
+  assert.equal(await page.locator(".medot").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(156, 163, 175)");
+  await page.evaluate(() => window.__fix(60.3906, 5.3301));
+  await page.locator(".medot:not(.stale)").waitFor();
+  await page.evaluate(() => window.__fixError(1));   // permission withdrawn
+  await expectSoon(async () => await page.locator(".medot").count() === 0);
+}, {}, { needsGl: true });
+
 t("game map: when its style does not load, the plain map takes over and the game goes on", async env => {
   const { page, context } = env;
   await setupPage(env, { busLat: () => 60.45, gl: true });
