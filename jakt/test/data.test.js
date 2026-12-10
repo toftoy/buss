@@ -99,3 +99,11 @@ test("backoffMs: 60 s, doubling, capped at 10 min; at most 5 tries", () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(backoffMs), [60000, 120000, 240000, 480000, 600000, 600000, 600000]);
   assert.equal(RETRY_MAX, 5);
 });
+
+test("parsePatterns: line colour from Entur when it has one (Ruter), else null (Skyss)", () => {
+  const quays = [0, 1].map(i => ({ id: "Q" + i, name: "S" + i, latitude: 59.9 + i * 0.01, longitude: 10.7, stopPlace: { id: "S" + i, name: "S" + i } }));
+  const line = c => ({ data: { line: { publicCode: "31", presentation: { colour: c }, journeyPatterns: [{ id: "P", quays, pointsOnLink: null }] } } });
+  assert.equal(parsePatterns(line("E60000"))[0].colour, "#E60000");
+  assert.equal(parsePatterns(line(null))[0].colour, null);
+  assert.equal(parsePatterns(line("red;x"))[0].colour, null);
+});

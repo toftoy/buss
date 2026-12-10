@@ -49,6 +49,7 @@ export function parsePatterns(lineJson) {
     .filter(p => p.quays.length > 1);
   const trips = p => Array.isArray(p.serviceJourneys) ? p.serviceJourneys.length : null;
   const most = Math.max(1, ...pats.map(p => trips(p) ?? 0));
+  const colour = /^[0-9a-f]{6}$/i.test(line?.presentation?.colour || "") ? "#" + line.presentation.colour : null;   // most areas have none (Skyss)
   return pats.filter(p => trips(p) == null || trips(p) >= most * 0.15).map(p => {
     const quays = p.quays.map(q => ({
       id: q.id, stopPlaceId: q.stopPlace?.id || q.id, name: q.stopPlace?.name || q.name, lat: q.latitude, lon: q.longitude, d: 0 }));
@@ -58,11 +59,11 @@ export function parsePatterns(lineJson) {
     const xy = shape.map(s => toXY(s, origin)), cum = cumulative(xy);
     let prev = 0;
     for (const q of quays) { q.d = Math.max(prev, project(q, xy, cum, origin).d); prev = q.d; }
-    return { id: p.id, line: line.publicCode, direction: p.directionType || "", trips: trips(p), quays, xy, cum, origin };
+    return { id: p.id, line: line.publicCode, colour, direction: p.directionType || "", trips: trips(p), quays, xy, cum, origin };
   });
 }
 export async function fetchPatterns(lineRef, fetchImpl = fetch) {
-  const q = `query($id: ID!) { line(id: $id) { publicCode journeyPatterns { id directionType
+  const q = `query($id: ID!) { line(id: $id) { publicCode presentation { colour } journeyPatterns { id directionType
     quays { id name latitude longitude stopPlace { id name } } pointsOnLink { points } serviceJourneys { id } } } }`;
   return parsePatterns(await gql(JOURNEY_URL, q, { id: lineRef }, fetchImpl));
 }

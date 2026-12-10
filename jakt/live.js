@@ -95,7 +95,7 @@ export function toastText(e) {
     case "landmark": return { title: e.name, sub: `Landemerke${zen}`, points: e.points };
     case "treasure": return { title: "Skatt!", sub: `${e.item} ved ${e.name}${zen}`, points: e.points };
     case "segment": return { title: "Ny strekning", sub: e.zen ? "zen" : "", points: e.points };
-    case "level": return { title: `Nivå ${e.level}!`, sub: "når turen er ferdig", points: 0 };
+    case "level": return { title: `Nivå ${e.level}!`, sub: "ved slutten av turen", points: 0 };
     default: return { title: e.name || e.type, sub: "", points: e.points || 0 };
   }
 }

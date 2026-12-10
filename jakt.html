@@ -23,9 +23,10 @@ html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font: 15px/1.45 var(--body); display: grid; grid-template-rows: auto 1fr auto; }
 header { display: flex; align-items: center; gap: 12px; padding: max(10px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px)); background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
-.lvl { font-weight: 600; font-size: 13px; color: var(--muted); }
-.xpbar { width: 90px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
-.xpbar i { display: block; height: 100%; background: var(--accent); }
+.lvl { font-weight: 600; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.xpbar { position: relative; width: 90px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.xpbar i { position: absolute; left: 0; top: 0; display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
+.xpbar i.ghost { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 #map { min-height: 0; }
 .locate { width: 34px; height: 34px; display: grid; place-items: center; background: var(--panel); color: var(--fg); border: 0; cursor: pointer; padding: 0; }
 .locate.on { color: #2563eb; }
@@ -57,6 +58,51 @@ html.zen, html.zen body { background: #000; }
 .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); display: flex; justify-content: space-between; gap: 8px; }
 .card .r { font-size: 12px; font-weight: 600; } .card .r.rare { color: var(--gold); } .card .r.uncommon { color: var(--accent); } .card .r.common { color: var(--muted); }
 .stretch { stroke-linecap: round; }
+/* Ride HUD */
+.hud { --c: var(--accent); display: flex; flex-direction: column; gap: 8px; }
+.hud-top { display: flex; align-items: center; gap: 12px; }
+.linebadge { flex: none; display: grid; place-items: center; min-width: 52px; height: 52px; padding: 0 8px; border-radius: 26px; background: var(--c); color: #fff;
+  font: 700 26px/1 var(--display); box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--c); }
+.hud.pending .linebadge { background: var(--panel); color: var(--c); box-shadow: inset 0 0 0 3px var(--c); }
+.hud-what { flex: 1; min-width: 0; }
+.hud-state { text-transform: uppercase; letter-spacing: .04em; font-size: 20px; line-height: 1.1; }
+.hud-dest { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hud-score { flex: none; text-align: right; display: flex; flex-direction: column; align-items: flex-end; }
+.hud-score b { font: 700 34px/1 var(--display); color: var(--gold); font-variant-numeric: tabular-nums; }
+.hud-score span { font-size: 12px; color: var(--muted); }
+.hud-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); }
+.hud-stats b { color: var(--fg); font-variant-numeric: tabular-nums; }
+.zenchip { font-weight: 600; color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); border-radius: 10px; padding: 0 8px; }
+.hud-next { font-size: 14px; } .hud-next:empty { display: none; }
+.confirm { display: flex; flex-direction: column; gap: 4px; }
+.meter { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--c); transition: width .4s ease; }
+/* Toasts: over the top of the map, newest last */
+.toasts { position: fixed; z-index: 1100; left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); top: calc(max(10px, env(safe-area-inset-top, 0px)) + 56px);
+  display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast { display: flex; align-items: center; gap: 10px; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 10px; padding: 8px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.18); animation: toast-in .25s ease-out; }
+.toast .tt { flex: 1; min-width: 0; } .toast .t1 { font-weight: 600; } .toast .t2 { font-size: 12px; color: var(--muted); }
+.toast b { font: 700 22px/1 var(--display); color: var(--gold); }
+.toast.treasure, .toast.level { border-left-color: var(--gold); } .toast.stop { border-left-color: var(--line); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } .xpbar i, .meter i { transition: none; } }
+/* The ride's bus on the map, the player on it, the stops */
+.rbus { position: relative; width: 46px; height: 46px; }
+.rbus .b { position: absolute; inset: 5px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center;
+  font: 700 17px/1 var(--display); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.rbus .arrow { position: absolute; inset: 0; transform: rotate(var(--r)); }
+.rbus .arrow::before { content: ""; position: absolute; left: 50%; top: -5px; transform: translateX(-50%); border: 8px solid transparent; border-bottom: 10px solid var(--c); border-top: 0; }
+.rbus .you { position: absolute; right: -2px; bottom: -2px; width: 18px; height: 18px; border-radius: 50%; background: #2563eb; border: 3px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+.rstop { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font: 700 11px/1 var(--body); box-sizing: border-box; }
+.rstop.passed { background: var(--accent); color: #fff; border: 2px solid #fff; }
+.rstop.ahead { width: 12px; height: 12px; margin: 3px; background: var(--panel); border: 3px solid var(--muted); }
+.rstop.next { background: var(--panel); border: 4px solid var(--fg); animation: next-pulse 1.6s ease-in-out infinite; }
+@keyframes next-pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--fg) 20%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .rstop.next { animation: none; } }
+.nexttip { font: 600 13px var(--body); }
+.follow { font: 600 14px var(--body); padding: 10px 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); box-shadow: 0 2px 8px rgba(0,0,0,.2); cursor: pointer; }
+.follow[hidden] { display: none; }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 </style>
 </head>
@@ -64,11 +110,12 @@ html.zen, html.zen body { background: #000; }
 <header>
   <h1>Bussjakt</h1>
   <span class="lvl" id="lvl">Nivå 1</span>
-  <span class="xpbar" aria-hidden="true"><i id="xp" style="width:0"></i></span>
+  <span class="xpbar" aria-hidden="true"><i class="ghost" id="xpGhost" style="width:0"></i><i id="xp" style="width:0"></i></span>
   <button class="btn" id="openCollection" type="button">Samling</button>
 </header>
 <div id="map" role="region" aria-label="Kart"></div>
 <section class="panel" id="panel" aria-live="polite"></section>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div id="zen" hidden><div class="z1" id="zenLine"></div><div class="z2">Hold fingeren på skjermen i 2 sekunder for å gå ut</div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script type="module" src="jakt/ui.js"></script>
