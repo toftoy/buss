@@ -46,7 +46,9 @@ export function expireIfStale(ride, now) {
   return ride.state !== "ended" && now - last > RIDE.RESUME_MAX_MS ? endRide(ride, last, "stale") : ride;
 }
 
-export function stepRide(ride, { now, me, bus, atTerminus }) {
+// `meNew`: the phone had an accurate fix very recently. Without one (a tunnel: no GPS,
+// or only a coarse cell-tower guess) the player can't be shown to have left the bus, so no miss counts.
+export function stepRide(ride, { now, me, bus, atTerminus, meNew = true }) {
   if (ride.state === "ended") return { ride, event: null };
   if (!bus) return { ride: { ...ride, lastStepAt: now }, event: "paused" };
   const r = { ...ride, samples: ride.samples };
@@ -74,7 +76,7 @@ export function stepRide(ride, { now, me, bus, atTerminus }) {
     // 10–30 m per fix, which would add up next to a waiting bus).
     if (moved >= RIDE.STILL_M && moved !== Infinity) r.followM += moved;
     if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; }
-  } else if (still || !me) event = "uncertain";
+  } else if (still || !me || !meNew) event = "uncertain";
   else {
     r.misses++; event = "miss";
     if (r.misses >= RIDE.MAX_MISSES) return { ride: { ...r, state: "ended", endedAt: now, endReason: "left", lastStepAt: now }, event: "ended" };

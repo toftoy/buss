@@ -54,6 +54,20 @@ test("three misses in a row end the ride; tunnel freeze is not a miss", () => {
   assert.equal(fr.ride.misses, 0);
 });
 
+test("tunnel: the bus drives on while the phone has no good fix — no misses, the ride goes on", () => {
+  const { ride } = rideAlong(startRide(bus(60.39), 0), 4);
+  let r = { ride }, t = 40000;
+  // the phone's last fix stays at the tunnel mouth; the bus's reported position keeps moving away
+  for (let i = 1; i <= 10; i++) r = stepRide(r.ride, { now: t += 10000, me: { lat: 60.392, lon: 5.3301 }, meNew: false, bus: bus(60.392 + i * 0.002), atTerminus: false });
+  assert.equal(r.event, "uncertain");
+  assert.equal(r.ride.state, "confirmed");
+  assert.equal(r.ride.misses, 0);
+  // out of the tunnel: a good fix next to the bus again
+  r = stepRide(r.ride, { now: t += 10000, me: { lat: 60.414, lon: 5.3301 }, bus: bus(60.414), atTerminus: false });
+  assert.equal(r.ride.state, "confirmed");
+  assert.equal(r.ride.misses, 0);
+});
+
 test("no bus in the feed pauses the ride", () => {
   const r = stepRide(startRide(bus(60.39), 0), { now: 10000, me: { lat: 60.39, lon: 5.33 }, bus: null, atTerminus: false });
   assert.equal(r.event, "paused");
