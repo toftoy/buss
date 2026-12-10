@@ -132,5 +132,91 @@ test("confirmProgress: metres and seconds toward confirmation", () => {
 test("zenRecap/zenNoteText: zen events only, with their points", () => {
   const r = zenRecap([], [{ type: "segment", id: "a", zen: true, points: 6 }, { type: "card", id: "c", zen: true, points: 13 }, { type: "card", id: "d", zen: false, points: 10 }]);
   assert.deepEqual(r, { segments: 1, cards: 1, treasures: 0, points: 19 });
-  assert.equal(zenNoteText(r), "1 strekning, 1 nye kort, 0 skatter, +19 poeng med +25 %");
+  assert.equal(zenNoteText(r), "1 strekning, 1 nytt kort, 0 skatter, +19 poeng med +25 %");
+  assert.equal(zenNoteText({ segments: 2, cards: 2, treasures: 1, points: 5 }), "2 strekninger, 2 nye kort, 1 skatt, +5 poeng med +25 %");
+});
+
+import { textOn, nearBox, toastables } from "../live.js";
+import { toXY, cumulative, project, fromXY, originOf } from "../geo.js";
+import { LANDMARK_M } from "../game.js";
+
+test("liveScore with rarity pending / failed: no card rarity or points until known; a lower bound if it never comes", () => {
+  const ride = rideTo(60.408), rare = { ...ctx, rarity: { S0: "rare", S1: "rare", S2: "rare", S3: "rare", S4: "rare" } };
+  const ready = liveScore(emptyState(), ride, five, rare, ride.lastStepAt);
+  const pending = liveScore(emptyState(), ride, five, rare, ride.lastStepAt, { rarity: "pending" });
+  const failed = liveScore(emptyState(), ride, five, rare, ride.lastStepAt, { rarity: "failed" });
+  const cards = l => l.events.filter(e => e.type === "card");
+  assert.ok(cards(ready).every(e => e.rarity === "rare" && e.points === 30));
+  const nc = cards(ready).length;
+  assert.ok(nc >= 3 && cards(pending).length === nc && cards(pending).every(e => e.rarity === null && e.points === 0));
+  assert.ok(cards(failed).every(e => e.rarity === null && e.points === 10));
+  assert.equal(pending.points, ready.points - 30 * nc);
+  assert.equal(failed.points, ready.points - 20 * nc);
+  assert.deepEqual([ready.atLeast, pending.atLeast, failed.atLeast], [false, false, true]);
+  // the level-up preview follows the points that are counted
+  assert.equal(pending.events.some(e => e.type === "level"), pending.xp >= 50);
+  // toasts: a card toasted while rarity was pending is not toasted again once it is known
+  const first = freshToasts(new Set(), pending);
+  assert.ok(first.toasts.filter(e => e.type === "card").every(e => toastText(e).sub === "Nytt kort" && toastText(e).points === 0));
+  assert.deepEqual(freshToasts(first.seen, ready).toasts.filter(e => e.type === "card"), []);
+});
+
+test("textOn: white on dark line colours, black on light ones", () => {
+  assert.equal(textOn("#1f7a4d"), "#fff");   // accent, light mode
+  assert.equal(textOn("#4cc28a"), "#000");   // accent, dark mode
+  assert.equal(textOn("#E60000"), "#fff");   // Ruter red
+  assert.equal(textOn("#ffd166"), "#000");
+  assert.equal(textOn("var(--x)"), "#fff");
+});
+
+test("nearBox: the pre-filtered landmarks give exactly the unfiltered applyRide result, also at the box edges and far north", () => {
+  for (const lat0 of [60.39, 69.65]) {
+    const pat = parsePatterns({ data: { line: { publicCode: "27", journeyPatterns: [{ id: "P", quays: [0, 1, 2, 3, 4].map(i => ({ ...q(i), latitude: lat0 + i * 0.0045 })), pointsOnLink: null }] } } });
+    let ride = startRide(bus(lat0), 0);
+    for (let i = 0, l = lat0; l <= lat0 + 0.018; i++, l += 0.0005) ride = stepRide(ride, { now: i * 10000, me: { lat: l, lon: 5.3301 }, bus: { ...bus(l) } }).ride;
+    const s = ride.samples, o = originOf(s), first = toXY(s[0], o), last = toXY(s.at(-1), o), x0 = toXY(s[0], o)[0];
+    // landmarks just inside and just outside 300 m: east and west of the line, beyond both ends, and off the corners
+    const lm = [];
+    for (const dm of [LANDMARK_M - 2, LANDMARK_M + 2]) {
+      lm.push([x0 + dm, (first[1] + last[1]) / 2], [x0 - dm, (first[1] + last[1]) / 2], [x0, last[1] + dm], [x0, first[1] - dm],
+        [x0 + dm * Math.SQRT1_2, last[1] + dm * Math.SQRT1_2], [x0 - dm * Math.SQRT1_2, first[1] - dm * Math.SQRT1_2]);
+    }
+    const landmarks = lm.map((xy, i) => ({ id: "L" + i, name: "L" + i, ...fromXY(xy, o) }));
+    const c = { landmarks, treasures: [], rarity: {}, lineStops: {} };
+    const live = liveScore(emptyState(), ride, pat, c, ride.lastStepAt);
+    const final = applyRide(emptyState(), summarize({ ...ride, endedAt: ride.lastStepAt }, pat), c);
+    assert.deepEqual(live.events, final.events, "lat " + lat0);
+    const got = live.events.filter(e => e.type === "landmark").length;
+    assert.ok(got >= 6 && got < 12, `${got} landmarks within 300 m at lat ${lat0}`);
+    assert.equal(nearBox(s, landmarks, LANDMARK_M).length, 12, "nothing near the edge is cut");
+  }
+});
+
+test("liveScore: under 50 ms per poll on a 60 min ride (generous budget, Node)", () => {
+  // A winding 14 km route with 450 shape points and 12 stops, like line 27
+  const origin = { lat: 60.40, lon: 5.33 }, shape = [];
+  for (let i = 0; i < 450; i++) shape.push(fromXY([Math.sin(i / 20) * 400, i * 31], origin));
+  const o = originOf(shape), xy = shape.map(p => toXY(p, o)), cum = cumulative(xy);
+  const quays = Array.from({ length: 12 }, (_, k) => { const p = shape[Math.round(k * 449 / 11)];
+    return { id: "Q" + k, stopPlaceId: "S" + k, name: "Stopp " + k, lat: p.lat, lon: p.lon, d: project(p, xy, cum, o).d }; });
+  const pats = [{ id: "P", line: "27", quays, xy, cum, origin: o }, { id: "R", line: "27", quays: [...quays].reverse(), xy: [...xy].reverse(), cum: cumulative([...xy].reverse()), origin: o }];
+  // 361 samples, 10 s apart, back and forth at ~30 km/h
+  const L = cum.at(-1), samples = [];
+  for (let i = 0; i <= 360; i++) { let d = (i * 83.3) % (2 * L); if (d > L) d = 2 * L - d;
+    let j = 1; while (j < cum.length - 1 && cum[j] < d) j++; const f = (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1);
+    const p = fromXY([xy[j - 1][0] + (xy[j][0] - xy[j - 1][0]) * f, xy[j - 1][1] + (xy[j][1] - xy[j - 1][1]) * f], o); samples.push({ t: i * 10000, lat: p.lat, lon: p.lon, zen: false }); }
+  const state = emptyState();
+  for (let i = 0; i < 300; i++) state.cards["stop:X" + i] = { type: "stop", name: "x", rarity: "common", at: 0 };
+  for (let i = 0; i < 2000; i++) state.segments["9:a" + i] = Array(10).fill(0);
+  const c = { landmarks: Array.from({ length: 1000 }, (_, i) => ({ id: "L" + i, name: "L", lat: 60.35 + (i % 50) * 0.003, lon: 5.25 + Math.floor(i / 50) * 0.008 })),
+    treasures: quays.slice(0, 5).map(x => ({ id: "d:" + x.stopPlaceId, stopPlaceId: x.stopPlaceId, name: x.name, item: "måke" })), rarity: {}, lineStops: {} };
+  const base = { ...startRide(bus(60.4), 0), state: "confirmed" };
+  let seen = new Set(), total = 0, n = 0;
+  const t0 = performance.now(); liveScore(state, { ...base, samples: samples.slice(0, 300) }, pats, c); const cold = performance.now() - t0;
+  for (let k = 300; k <= 360; k++) {
+    const t = performance.now(), l = liveScore(state, { ...base, samples: samples.slice(0, k + 1) }, pats, c);
+    seen = freshToasts(seen, l).seen; total += performance.now() - t; n++;
+  }
+  assert.ok(total / n < 50, `${(total / n).toFixed(1)} ms per poll`);
+  assert.ok(cold < 500, `${cold.toFixed(0)} ms for the first poll`);
 });

@@ -44,16 +44,27 @@ export function nearBox(points, list, marginM) {
   const dLon = dLat / Math.max(0.05, Math.cos(poleward * Math.PI / 180)), minLon = Math.min(...lons) - dLon, maxLon = Math.max(...lons) + dLon;
   return list.filter(l => l.lat >= minLat && l.lat <= maxLat && l.lon >= minLon && l.lon <= maxLon);
 }
-export function liveScore(state, ride, patterns, ctx = {}, now = ride.endedAt ?? ride.lastStepAt ?? ride.startedAt) {
+// Card rarity comes from one request per ride. `rarity` says where it stands:
+//   "ready"   — known: the result is exactly the final one
+//   "pending" — not here yet: stop cards are shown without rarity and give no points yet (they are
+//               counted once it arrives; their toasts are not repeated)
+//   "failed"  — never came: stop cards count as common, so the points are a lower bound (`atLeast`)
+export function liveScore(state, ride, patterns, ctx = {}, now = ride.endedAt ?? ride.lastStepAt ?? ride.startedAt, { rarity = "ready" } = {}) {
   const fit = fitPattern(ride.samples, patterns, projectOnce);
   const summary = summarize({ ...ride, endedAt: ride.endedAt ?? now }, patterns, fit);
-  const cx = { ...ctx, landmarks: nearBox(summary.path, ctx.landmarks, LANDMARK_M) };
+  const cx = { ...ctx, landmarks: nearBox(summary.path, ctx.landmarks, LANDMARK_M), ...(rarity === "ready" ? {} : { rarity: {} }) };
   const res = ride.samples.length ? applyRide(state, summary, cx) : { state, events: [] };   // unconfirmed: no points (as finish)
-  const of = t => res.events.filter(e => e.type === t);
+  let events = res.events, xp = res.state.xp;
+  if (rarity !== "ready") {
+    events = events.filter(e => e.type !== "level").map(e => e.type !== "card" ? e : { ...e, rarity: null, points: rarity === "pending" ? 0 : e.points });
+    xp = state.xp + events.reduce((a, e) => a + (e.points || 0), 0);
+    if (level(xp) > level(state.xp)) events.push({ type: "level", id: "level", level: level(xp), points: 0 });
+  }
+  const of = t => events.filter(e => e.type === t);
   return {
-    summary, events: res.events, xp: res.state.xp, points: res.state.xp - state.xp,
+    summary, events, xp, points: xp - state.xp, atLeast: rarity === "failed" && of("card").length > 0,
     stops: summary.stops.length, cards: of("card").length + of("landmark").length, treasures: of("treasure").length,
-    zenPoints: res.events.filter(e => e.zen).reduce((a, e) => a + e.points, 0),
+    zenPoints: events.filter(e => e.zen).reduce((a, e) => a + e.points, 0),
     km: rideKm(ride.samples), progress: progressOf(fit)
   };
 }
@@ -90,12 +101,12 @@ const RARITY = { rare: "sjelden", uncommon: "uvanlig" };
 export function toastText(e) {
   const zen = e.zen ? " · zen" : "";
   switch (e.type) {
-    case "card": return { title: e.name, sub: `Nytt kort${RARITY[e.rarity] ? ` (${RARITY[e.rarity]})` : ""}${zen}`, points: e.points };
+    case "card": return { title: e.name, sub: `Nytt kort${RARITY[e.rarity] ? ` (${RARITY[e.rarity]})` : ""}${zen}`, points: e.points };   // rarity null: not known yet
     case "stop": return { title: e.name, sub: "Passert · har kortet fra før", points: 0 };
     case "landmark": return { title: e.name, sub: `Landemerke${zen}`, points: e.points };
     case "treasure": return { title: "Skatt!", sub: `${e.item} ved ${e.name}${zen}`, points: e.points };
     case "segment": return { title: "Ny strekning", sub: e.zen ? "zen" : "", points: e.points };
-    case "level": return { title: `Nivå ${e.level}!`, sub: "ved slutten av turen", points: 0 };
+    case "level": return { title: `Nivå ${e.level}!`, sub: "innen rekkevidde – låses inn når du går av", points: 0 };
     default: return { title: e.name || e.type, sub: "", points: e.points || 0 };
   }
 }
@@ -107,11 +118,22 @@ export function zenRecap(before, after) {
   return { segments: n(["segment"]), cards: n(["card", "landmark"]), treasures: n(["treasure"]), points: z.reduce((a, e) => a + e.points, 0) };
 }
 // «Mens du var i zen: …» for the stretch from sample `from` on — the same numbers the final scoring gives
-export function zenNote(state, ride, from, patterns, ctx = {}, now) {
-  const before = liveScore(state, { ...ride, samples: ride.samples.slice(0, from) }, patterns, ctx, now);
-  return zenRecap(before.events, liveScore(state, ride, patterns, ctx, now).events);
+export function zenNote(state, ride, from, patterns, ctx = {}, now, opts) {
+  const before = liveScore(state, { ...ride, samples: ride.samples.slice(0, from) }, patterns, ctx, now, opts);
+  return zenRecap(before.events, liveScore(state, ride, patterns, ctx, now, opts).events);
 }
-export const zenNoteText = r => `${r.segments} ${r.segments === 1 ? "strekning" : "strekninger"}, ${r.cards} nye kort, ${r.treasures} ${r.treasures === 1 ? "skatt" : "skatter"}, +${r.points} poeng med +25 %`;
+// «1 nytt kort», «2 nye kort»; `num` can wrap the number (the HUD makes it bold)
+export const plural = (n, one, many, num = String) => `${num(n)} ${n === 1 ? one : many}`;
+export const zenNoteText = r => `${plural(r.segments, "strekning", "strekninger")}, ${plural(r.cards, "nytt kort", "nye kort")}, ${plural(r.treasures, "skatt", "skatter")}, +${r.points} poeng med +25 %`;
+
+// White or black text on a line colour (#rrggbb), whichever contrasts more (WCAG relative luminance)
+export function textOn(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return "#fff";
+  const ch = i => { const c = parseInt(m[1].slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4);
+  return L > 0.179 ? "#000" : "#fff";
+}
 
 // Header XP bar: stored XP, and the provisional XP as a ghost on top (full when the ride levels up)
 export function xpBar(xp, provisional = xp) {

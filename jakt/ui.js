@@ -2,7 +2,7 @@
 import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, backoffMs, RETRY_MAX } from "./data.js";
 import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
-import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress } from "./live.js";
+import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
 
@@ -24,7 +24,7 @@ let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = nul
 let hiddenGap = false;      // the page was hidden (app switched, phone locked) since the last recorded sample
 // Live score (in memory only, never stored): the dry run of the final scoring after each poll
 let live = null, seenToasts = new Set(), primeToasts = false, lastBus = null;
-let rideRarity = { id: null, map: {} };   // card rarity for the stops of the ride's line, fetched once per ride
+let rideRarity = { id: null, map: {}, status: "pending" };   // card rarity for the stops of the ride's line, fetched once per ride
 
 // ---------- Area (Entur codespace) ----------
 // Automatic from the first GPS fix (nearest area centre within 150 km, else Skyss), or the
@@ -52,9 +52,14 @@ const treasureLayer = L.layerGroup().addTo(map);
 // Jump to the player: once on the first fix (unless they already moved the map), and on the button
 let centredOnce = false, wantCentre = false;
 // During a ride the map follows the bus until the player drags it; «Følg bussen» resumes
-let following = true;
-map.on("dragstart", () => { centredOnce = true; if (ride && following) { following = false; followBtn(); } });
-const centreOnMe = () => map.setView([me.lat, me.lon], Math.max(map.getZoom(), 16));
+// A zoom the player starts (pinch, wheel, double tap) stops following too; the page's own moves
+// run through moveMap, unanimated so their zoomstart fires while the flag is set.
+let following = true, autoMove = false;
+const moveMap = fn => { autoMove = true; try { fn(); } finally { autoMove = false; } };
+const stopFollowing = () => { if (ride && following) { following = false; followBtn(); } };
+map.on("dragstart", () => { centredOnce = true; stopFollowing(); });
+map.on("zoomstart", () => { if (!autoMove) stopFollowing(); });
+const centreOnMe = () => moveMap(() => map.setView([me.lat, me.lon], Math.max(map.getZoom(), 16), { animate: false }));
 const LocateControl = L.Control.extend({
   options: { position: "topleft" },
   onAdd() {
@@ -63,7 +68,7 @@ const LocateControl = L.Control.extend({
     b.type = "button"; b.id = "locate"; b.title = "Vis min posisjon"; b.setAttribute("aria-label", "Vis min posisjon");
     b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>';
     L.DomEvent.disableClickPropagation(wrap);
-    L.DomEvent.on(b, "click", () => { if (me) centreOnMe(); else wantCentre = true; });
+    L.DomEvent.on(b, "click", () => { stopFollowing(); if (me) centreOnMe(); else wantCentre = true; });   // during a ride: look at me, not the bus
     return wrap;
   }
 });
@@ -74,7 +79,7 @@ const FollowControl = L.Control.extend({
     const b = L.DomUtil.create("button", "follow");
     b.type = "button"; b.id = "follow"; b.hidden = true; b.textContent = "Følg bussen";
     L.DomEvent.disableClickPropagation(b);
-    L.DomEvent.on(b, "click", () => { following = true; followBtn(); if (lastBus) map.setView([lastBus.lat, lastBus.lon], Math.max(map.getZoom(), 15)); });
+    L.DomEvent.on(b, "click", () => { following = true; followBtn(); if (lastBus) moveMap(() => map.setView([lastBus.lat, lastBus.lon], Math.max(map.getZoom(), 15), { animate: false })); });
     return b;
   }
 });
@@ -200,7 +205,7 @@ async function checkIn() {
 async function begin(vehicle) {
   ride = startRide(vehicle, Date.now()); hiddenGap = false; patterns = [];
   live = null; seenToasts = new Set(); rarityTries = 0; lastBus = vehicle; following = true;
-  map.setView([vehicle.lat, vehicle.lon], Math.max(map.getZoom(), 16));
+  moveMap(() => map.setView([vehicle.lat, vehicle.lon], Math.max(map.getZoom(), 16), { animate: false }));
   await store.setActive(ride);
   const id = ride.id, p = await patternsFor(ride);
   if (ride?.id !== id) return;   // ended while loading
@@ -212,9 +217,16 @@ const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: 
 function onBus() { return ride?.state === "confirmed"; }
 // Line colour from Entur when the area has one (most don't), else the accent
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const lineColour = () => patterns.find(p => p.colour)?.colour || cssVar("--accent") || "#1f7a4d";
+// Cached per ride and route (it is read several times per poll); a light/dark switch clears it
+let colourCache = { key: null, value: null };
+const lineColour = () => {
+  const key = `${ride?.id}|${patterns.map(p => p.id).join()}`;
+  if (colourCache.key !== key) colourCache = { key, value: patterns.find(p => p.colour)?.colour || cssVar("--accent") || "#1f7a4d" };
+  return colourCache.value;
+};
+matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { colourCache.key = null; if (ride) { drawRide(); showRide(); } });
 const km = new Intl.NumberFormat("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const plural = (n, one, many) => `<b>${n}</b> ${n === 1 ? one : many}`;
+const plural = (n, one, many) => pluralOf(n, one, many, x => `<b>${x}</b>`);
 // The ride panel. Its frame is only rebuilt when the state changes; the numbers are updated in place
 // (aria-live off: the toasts announce what was earned, not every tick of the counter).
 function showRide() {
@@ -224,14 +236,14 @@ function showRide() {
   if (panel.dataset.shape !== shape || !$("hud")) {
     panel.dataset.shape = shape;
     const [text, cls] = STATUS[ride.state] || STATUS.pending;
-    panel.innerHTML = `<div class="hud${pending ? " pending" : ""}" id="hud" style="--c:${lineColour()}">
+    panel.innerHTML = `<div class="hud${pending ? " pending" : ""}" id="hud" style="--c:${lineColour()};--ct:${textOn(lineColour())}">
         <div class="hud-top">
           <span class="linebadge" aria-hidden="true">${esc(ride.line)}</span>
           <div class="hud-what"><div class="status hud-state ${cls}">${esc(text)}</div><div class="hud-dest">Linje ${esc(ride.line)} mot ${esc(ride.dest)}</div></div>
-          ${pending ? "" : `<div class="hud-score" aria-live="off"><b id="livePoints">+0</b><span>poeng så langt</span></div>`}
+          ${pending ? "" : `<div class="hud-score" aria-live="off"><span class="min" id="liveMin" hidden>minst</span><b id="livePoints">+0</b><span>poeng så langt</span></div>`}
         </div>
         ${warn ? `<div class="status warn">${esc(STATUS[warn][0])}</div>` : ""}
-        ${pending ? `<div class="confirm"><div class="meter"><i id="confirmBar"></i></div><div class="muted" id="confirmText"></div>
+        ${pending ? `<div class="confirm" aria-live="off"><div class="meter" id="confirmMeter" role="progressbar" aria-label="Bekreftet" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="confirmBar"></i></div><div class="muted" id="confirmText"></div>
             <div class="muted">Poengene begynner å telle når turen er bekreftet.</div></div>`
           : `<div class="hud-stats" id="hudStats" aria-live="off"></div><div class="hud-next" id="hudNext" aria-live="off"></div>`}
       </div>
@@ -243,11 +255,12 @@ function showRide() {
   }
   if (pending) {
     const c = confirmProgress(ride, RIDE);
-    $("confirmBar").style.width = `${Math.round(100 * c.f)}%`;
+    $("confirmBar").style.width = `${Math.round(100 * c.f)}%`; $("confirmMeter").setAttribute("aria-valuenow", Math.round(100 * c.f));
     $("confirmText").textContent = `Bekrefter … ${c.m}/${c.mOf} m · ${c.s}/${c.sOf} s sammen med bussen`;
   } else {
     const l = live || { points: 0, stops: 0, cards: 0, treasures: 0, km: 0, zenPoints: 0, progress: null };
     $("livePoints").textContent = `+${l.points}`;
+    $("liveMin").hidden = !l.atLeast;   // rarity never came: the end may give more
     $("hudStats").innerHTML = `<span>${plural(l.stops, "stopp", "stopp")}</span><span>${plural(l.cards, "nytt kort", "nye kort")}</span>
       <span>${plural(l.treasures, "skatt", "skatter")}</span><span><b>${km.format(l.km)}</b> km</span>`
       + (ride.zen || l.zenPoints ? `<span class="zenchip">Zen +25 %${l.zenPoints ? ` · ${l.zenPoints} p` : ""}</span>` : "");
@@ -275,7 +288,7 @@ async function refreshLiveCtx() {
   const r = ride, pts = [me, ...r.samples].filter(Boolean);
   const cells = [...new Set(pts.map(p => cellKey(cellOf(p))))].sort().join();
   const done = [...landmarkTries.values()].filter(t => t.done).length;
-  const sig = [r.id, treasureSig(), cells, done, patterns.map(p => p.id).join(), rideRarity.id, Object.keys(rideRarity.map).length].join("|");
+  const sig = [r.id, treasureSig(), cells, done, patterns.map(p => p.id).join(), rideRarity.id, rideRarity.status].join("|");
   if (sig === liveCtx.sig) return;
   const value = { landmarks: await cachedLandmarks(pts), treasures: await treasuresFor(Date.now(), r.samples.at(-1)),
     rarity: rideRarity.id === r.id ? rideRarity.map : {}, lineStops: Object.fromEntries(patterns.map(p => [p.line, p.quays.map(q => q.stopPlaceId)])) };
@@ -287,18 +300,20 @@ let rarityTries = 0;
 async function ensureRarity() {
   if (!ride || rideRarity.id === ride.id || !patterns.length || rarityTries >= 3) return;
   const id = ride.id, ids = [...new Set(patterns.flatMap(p => p.quays.map(q => q.stopPlaceId)))].filter(x => !state.cards["stop:" + x]);
-  rideRarity = { id, map: {} }; rarityTries++;
+  rideRarity = { id, map: {}, status: "pending" }; rarityTries++;
   try {
     const counts = await fetchStopLineCounts(ids);
-    if (rideRarity.id === id) rideRarity = { id, map: Object.fromEntries(Object.entries(counts).map(([k, n]) => [k, rarityFromLineCount(n)])) };
-  } catch { if (rideRarity.id === id) rideRarity = { id: null, map: {} }; }
+    if (rideRarity.id === id) rideRarity = { id, map: Object.fromEntries(Object.entries(counts).map(([k, n]) => [k, rarityFromLineCount(n)])), status: "ready" };
+  } catch { if (rideRarity.id === id) rideRarity = rarityTries >= 3 ? { id, map: {}, status: "failed" } : { id: null, map: {}, status: "pending" }; }
 }
+// For liveScore: "ready", "pending" (no card rarity or card points yet) or "failed" (a lower bound)
+const rarityStatus = () => ride && rideRarity.id === ride.id ? rideRarity.status : "pending";
 async function updateLive() {
   if (!ride) return;
   const id = ride.id;
   if (ride.samples.length) await refreshLiveCtx();
   if (ride?.id !== id) return;
-  live = liveScore(state, ride, patterns, liveCtx.value, Date.now());
+  live = liveScore(state, ride, patterns, liveCtx.value, Date.now(), { rarity: rarityStatus() });
   const r = freshToasts(seenToasts, live); seenToasts = r.seen;
   if (!primeToasts && zen.hidden) showToasts(r.toasts);   // in zen the screen stays black: the zen note sums them up
   primeToasts = false;
@@ -306,34 +321,63 @@ async function updateLive() {
 }
 function busIcon(colour, bearing, withMe) {
   return L.divIcon({ className: "", iconSize: [46, 46], iconAnchor: [23, 23],
-    html: `<div class="rbus" style="--c:${colour};--r:${bearing ?? 0}deg">${bearing != null ? `<div class="arrow"></div>` : ""}<div class="b">${esc(ride.line)}</div>${withMe ? `<span class="you" title="Du"></span>` : ""}</div>` });
+    html: `<div class="rbus" style="--c:${colour};--ct:${textOn(colour)};--r:${bearing ?? 0}deg">${bearing != null ? `<div class="arrow"></div>` : ""}<div class="b">${esc(ride.line)}</div>${withMe ? `<span class="you" title="Du"></span>` : ""}</div>` });
 }
 const stopIcon = (cls, text = "") => L.divIcon({ className: "", iconSize: [18, 18], iconAnchor: [9, 9], html: `<span class="rstop ${cls}">${text}</span>` });
+// The ride's layers are kept between polls and only changed where something changed: the lines get
+// new points, stop markers (keyed by kind and stop) are added or removed, the bus icon is replaced
+// only when its line, colour, direction or rider changes.
+const rideLines = {
+  ahead: L.polyline([], { weight: 4, opacity: 0.5, dashArray: "1 9", lineCap: "round", interactive: false, className: "route-ahead" }),
+  casing: L.polyline([], { weight: 12, opacity: 0.9, interactive: false }),
+  ridden: L.polyline([], { weight: 8, interactive: false, className: "route-ridden" })
+};
+const stopMarkers = new Map();
+let busIconKey = null, lineStyleKey = null;
 function drawRide() {
-  rideLayer.clearLayers();
-  if (!ride) { busMarker.remove(); followBtn(); return; }
+  if (!ride) {
+    rideLayer.clearLayers(); stopMarkers.clear(); busMarker.remove(); busIconKey = null;
+    if (me) meMarker.addTo(map);   // the player's own dot comes back after the ride
+    followBtn(); return;
+  }
+  if (!zen.hidden) return;   // zen: the screen is black, so no map work; leaving zen redraws
   const c = lineColour();
-  if (lastBus) busMarker.setIcon(busIcon(c, lastBus.bearing, onBus())).setLatLng([lastBus.lat, lastBus.lon]).addTo(map);
+  if (lastBus) {
+    const key = [ride.line, c, lastBus.bearing, onBus()].join("|");
+    if (key !== busIconKey) { busMarker.setIcon(busIcon(c, lastBus.bearing, onBus())); busIconKey = key; }
+    busMarker.setLatLng([lastBus.lat, lastBus.lon]);
+    if (!map.hasLayer(busMarker)) busMarker.addTo(map);
+  }
   if (onBus()) meMarker.remove(); else if (me) meMarker.addTo(map);
   const pr = onBus() ? live?.progress : null;
-  if (pr) {
-    if (pr.ahead.length) L.polyline(pr.ahead, { color: c, weight: 4, opacity: 0.5, dashArray: "1 9", lineCap: "round", interactive: false, className: "route-ahead" }).addTo(rideLayer);
-    if (pr.ridden.length) {
-      L.polyline(pr.ridden, { color: cssVar("--panel") || "#fff", weight: 12, opacity: 0.9, interactive: false }).addTo(rideLayer);
-      L.polyline(pr.ridden, { color: c, weight: 8, interactive: false, className: "route-ridden" }).addTo(rideLayer);
-    }
-    pr.upcoming.slice(1).forEach(q => L.marker([q.lat, q.lon], { icon: stopIcon("ahead"), interactive: false, keyboard: false }).addTo(rideLayer));
-    for (const st of live.summary.stops) L.marker([st.lat, st.lon], { icon: stopIcon("passed", "✓"), interactive: false, keyboard: false, title: st.name }).addTo(rideLayer);
-    if (pr.next) L.marker([pr.next.lat, pr.next.lon], { icon: stopIcon("next"), keyboard: false })
-      .bindTooltip(`Neste: ${esc(pr.next.name)}`, { permanent: true, direction: "top", offset: [0, -10], className: "nexttip" }).addTo(rideLayer);
+  const styleKey = c + "|" + cssVar("--panel");
+  if (styleKey !== lineStyleKey) {
+    lineStyleKey = styleKey;
+    rideLines.ahead.setStyle({ color: c }); rideLines.ridden.setStyle({ color: c }); rideLines.casing.setStyle({ color: cssVar("--panel") || "#fff" });
   }
+  let added = false;
+  for (const [ln, pts] of [[rideLines.ahead, pr?.ahead], [rideLines.casing, pr?.ridden], [rideLines.ridden, pr?.ridden]]) {
+    if (pts?.length) { ln.setLatLngs(pts); if (!rideLayer.hasLayer(ln)) { rideLayer.addLayer(ln); added = true; } }
+    else if (rideLayer.hasLayer(ln)) rideLayer.removeLayer(ln);
+  }
+  if (added) { if (rideLayer.hasLayer(rideLines.casing)) rideLines.casing.bringToFront(); if (rideLayer.hasLayer(rideLines.ridden)) rideLines.ridden.bringToFront(); }
+  const want = new Map();
+  if (pr) {
+    for (const q of pr.upcoming.slice(1)) want.set("a:" + q.stopPlaceId, () => L.marker([q.lat, q.lon], { icon: stopIcon("ahead"), interactive: false, keyboard: false }));
+    for (const st of live.summary.stops) want.set("p:" + st.id, () => L.marker([st.lat, st.lon], { icon: stopIcon("passed", "✓"), interactive: false, keyboard: false, title: st.name }));
+    const nx = pr.next;
+    if (nx) want.set("n:" + nx.stopPlaceId, () => L.marker([nx.lat, nx.lon], { icon: stopIcon("next"), keyboard: false })
+      .bindTooltip(`Neste: ${esc(nx.name)}`, { permanent: true, direction: "top", offset: [0, -10], className: "nexttip" }));
+  }
+  for (const [k, m] of stopMarkers) if (!want.has(k)) { rideLayer.removeLayer(m); stopMarkers.delete(k); }
+  for (const [k, make] of want) if (!stopMarkers.has(k)) { const m = make(); rideLayer.addLayer(m); stopMarkers.set(k, m); }
   if (following && lastBus) {
     // keep the bus centred and the next stop in view: zoom out only as far as needed, never in
     const at = L.latLng(lastBus.lat, lastBus.lon), nx = pr?.next && L.latLng(pr.next.lat, pr.next.lon);
     if (nx && !map.getBounds().pad(-0.15).contains(nx)) {
       const far = L.latLng(2 * at.lat - nx.lat, 2 * at.lng - nx.lng);   // mirror point: the bus stays in the middle
-      map.fitBounds(L.latLngBounds([nx, far]), { maxZoom: map.getZoom(), padding: [40, 40], animate: true });
-    } else map.panTo(at, { animate: true, duration: 0.6 });
+      moveMap(() => map.fitBounds(L.latLngBounds([nx, far]), { maxZoom: map.getZoom(), padding: [40, 40], animate: false }));
+    } else moveMap(() => map.panTo(at, { animate: true, duration: 0.6 }));
   }
   followBtn();
 }
@@ -372,7 +416,7 @@ async function leaveZen() {
   // zen are not replayed: this note sums them up.
   if (ride.samples.length) await refreshLiveCtx();
   if (!ride) return;
-  zenNote = zenNoteText(zenNoteOf(state, ride, from, patterns, liveCtx.value, Date.now()));
+  zenNote = zenNoteText(zenNoteOf(state, ride, from, patterns, liveCtx.value, Date.now(), { rarity: rarityStatus() }));
   await updateLive();
   showRide();
 }
