@@ -14,7 +14,7 @@ const { chromium } = playwright;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 const tests = [];
-const t = (name, fn, contextOptions = {}) => tests.push({ name, fn, contextOptions });
+const t = (name, fn, contextOptions = {}, opts = {}) => tests.push({ name, fn, contextOptions, ...opts });
 
 t("store: state, rides, active ride, cache", async ({ page, url }) => {
   await page.goto(url + "jakt/test/store.page.html");
@@ -33,7 +33,11 @@ import { readFile } from "node:fs/promises";
 const LEAFLET = ROOT + "node_modules/leaflet/dist/";
 const stops = [0, 1, 2, 3, 4].map(i => ({ id: "Q" + i, name: "Stopp " + i, latitude: 60.39 + i * 0.0045, longitude: 5.33, stopPlace: { id: "NSR:StopPlace:" + i, name: "Stopp " + i } }));
 const lineJson = { data: { line: { publicCode: "27", journeyPatterns: [{ id: "P", directionType: "outbound", quays: stops, pointsOnLink: null, serviceJourneys: [{ id: "a" }] }] } } };
-async function setupPage({ page, context, url }, { busLat, failPatterns = 0 }) {
+// The page tests below run on the plain Leaflet map: MapLibre is refused, so the fallback path is
+// what they test (the game map has its own test further down)
+async function setupPage({ page, context, url }, { busLat, failPatterns = 0, gl = false }) {
+  if (gl) await serveGameMap(page);
+  else await page.route(/unpkg\.com\/maplibre-gl|tiles\.openfreemap/, r => r.abort());
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
   await page.route(/tile\.openstreetmap|fonts\.g/, r => r.abort());
@@ -485,10 +489,153 @@ t("page: reloading mid-ride does not toast again what was already earned", async
   assert.ok(await page.evaluate(() => window.__jakt.live().points) > 0);
 });
 
+// --- The game map (MapLibre): fog of war, coins, chests, the ride on it; falls back to Leaflet ---
+// MapLibre comes from node_modules (devDependency) or MAPLIBRE_DIR; OpenFreeMap's style and tiles are
+// replaced by a small inline style (gamemap-style.js), so nothing leaves the machine.
+import { existsSync } from "node:fs";
+import { testStyle } from "./gamemap-style.js";
+const MAPLIBRE_DIR = [ROOT + "node_modules/maplibre-gl/dist/", process.env.MAPLIBRE_DIR && process.env.MAPLIBRE_DIR.replace(/\/?$/, "/")]
+  .filter(Boolean).find(d => existsSync(d + "maplibre-gl.js"));
+async function serveGameMap(page, { style = testStyle() } = {}) {
+  await page.route(/tile\.openstreetmap|fonts\.g/, r => r.abort());
+  await page.route("**/unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js", async r => r.fulfill({ body: await readFile(MAPLIBRE_DIR + "maplibre-gl.js"), contentType: "text/javascript" }));
+  await page.route("**/unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css", async r => r.fulfill({ body: await readFile(MAPLIBRE_DIR + "maplibre-gl.css"), contentType: "text/css" }));
+  await page.route("**/tiles.openfreemap.org/styles/liberty", r => style ? r.fulfill({ json: style }) : r.fulfill({ status: 503, body: "down" }));
+  // the page's own animation frames, to check that nothing runs while the map stands still
+  await page.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); window.__rafs = 0; window.requestAnimationFrame = f => { window.__rafs++; return raf(f); }; });
+}
+const GSHOTS = process.env.GAMEMAP_SHOTS;
+async function gshot(page, name) {
+  if (!GSHOTS) return;
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme }); await settle(page);
+    await page.screenshot({ path: `${GSHOTS}/gamemap-${name}-${scheme}.png`, animations: "disabled" });
+  }
+  await page.emulateMedia({ colorScheme: "light" }); await settle(page);
+}
+const glReady = page => page.waitForFunction(() => { const v = window.__jakt?.view(); return v?.kind === "gl" && v.map.loaded() && v.fogStats.draws > 0; }, null, { timeout: 15000 });
+// The map has drawn everything it was asked to (and the fog with it)
+const settle = page => page.evaluate(() => new Promise(r => { const m = window.__jakt.view().map; m.once("idle", () => setTimeout(r, 50)); m.triggerRepaint(); }));
+const look = (page, lat, lon, z) => page.evaluate(([lat, lon, z]) => window.__jakt.view().setView({ lat, lon }, z), [lat, lon, z]).then(() => settle(page));
+// Haze alpha (0–255) of the fog canvas over a place
+const fogAt = (page, lat, lon) => page.evaluate(([lat, lon]) => {
+  const [x, y] = window.__jakt.view().project({ lat, lon }), c = document.querySelector(".jakt-fog"), pr = c.width / parseFloat(c.style.width);
+  return c.getContext("2d").getImageData(Math.round(x * pr), Math.round(y * pr), 1, 1).data[3];
+}, [lat, lon]);
+const coinOf = (page, id) => page.evaluate(id => window.__jakt.view().map.querySourceFeatures("coins").find(f => f.properties.id === id)?.properties.coin, id);
+const coins = page => page.evaluate(() => window.__jakt.view().map.queryRenderedFeatures({ layers: ["coins"] }).map(f => f.properties.coin).sort());
+// Rides played in the page with the game's own pure modules (no waiting 30 s for real confirmation):
+// along the test line from lat0 to lat1; `end` stores it as a finished ride, else it is left active
+async function playRide(page, lat0, lat1, { end = true } = {}) {
+  await page.evaluate(async ([lineJson, lat0, lat1, end]) => {
+    const [{ parsePatterns }, R, { applyRide, emptyState, dailyTreasures, dateKey }, { segmentShapes }] = await Promise.all(["data", "ride", "game", "explore"].map(m => import(`/jakt/${m}.js`)));
+    const pats = parsePatterns(lineJson), steps = Math.round((lat1 - lat0) / 0.0005), t0 = Date.now() - (end ? 3600000 : steps * 10000);
+    const bus = (lat, t) => ({ vehicleId: "B1", line: "27", lineRef: "SKY:Line:27", dest: "Stopp 4", lat, lon: 5.33, bearing: 0, updated: t });
+    let ride = R.startRide(bus(lat0, t0), t0);
+    for (let i = 0; i <= steps; i++) { const lat = lat0 + i * 0.0005, t = t0 + i * 10000; ride = R.stepRide(ride, { now: t, me: { lat, lon: 5.3301 }, bus: bus(lat, t) }).ride; }
+    const s = window.__jakt.store;
+    if (!end) return s.setActive(ride);
+    ride = R.endRide(ride, ride.lastStepAt, "manual");
+    const fit = R.fitPattern(ride.samples, pats), summary = R.summarize(ride, pats, fit);
+    // today's treasures as the page draws them (all five test stops are in the pinned cell's pool)
+    const pool = pats[0].quays.map(q => ({ id: q.stopPlaceId, name: q.name, lat: q.lat, lon: q.lon })), treasures = dailyTreasures(dateKey(Date.now()), pool);
+    const res = applyRide((await s.getState()) || emptyState(), summary, { treasures, rarity: { "NSR:StopPlace:1": "rare", "NSR:StopPlace:2": "uncommon" } });
+    const { path, ...stored } = summary;
+    await s.saveState(res.state); await s.addRide({ ...stored, shapes: segmentShapes(summary, fit?.p) });
+  }, [lineJson, lat0, lat1, end]);
+}
+
+t("game map: fresh player all fog; rides clear a corridor, coins turn gold, chests open; live ride clears as it goes; idle map does no work", async env => {
+  const { page, context } = env;
+  await setupPage(env, { busLat: () => 60.4045, gl: true });
+  const vq = []; page.on("request", r => { if (r.url().includes("vehicles/graphql")) vq.push(r.url()); });
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.goto(env.url + "jakt.html?poll=600000");
+  await glReady(page);
+  assert.equal(await page.locator(".leaflet-container").count(), 0, "no Leaflet");
+  await page.locator("#locate.on").waitFor();
+  await look(page, 60.399, 5.332, 15);
+  // fresh player: haze everywhere, all coins grey (the cell's stops come from the treasure fetch), chests closed
+  assert.ok(await fogAt(page, 60.395, 5.33) > 100 && await fogAt(page, 60.40, 5.336) > 100);
+  await expectSoon(async () => (await coins(page)).length >= 4);   // the stops in view (Stopp 0 may be just below the edge)
+  assert.ok((await coins(page)).every(c => c === "coin-grey"));
+  assert.ok(await page.locator(".chest:not(.open)").count() >= 3, "closed chests");
+  assert.equal(await page.locator(".chest.open").count(), 0);
+  // idle: no animation frames once the map stands still, and the chests stop bouncing after a few hops
+  await page.waitForTimeout(3600);
+  const rafs0 = await page.evaluate(() => window.__rafs); await page.waitForTimeout(1500);
+  assert.equal(await page.evaluate(() => window.__rafs) - rafs0, 0, "requestAnimationFrame while idle");
+  assert.equal(await page.evaluate(() => document.getAnimations().filter(a => a.playState === "running").length), 0, "CSS animations while idle");
+  await gshot(page, "fresh");
+
+  // two rides: Stopp 0 → 2 (a corridor along the road), then reload
+  await playRide(page, 60.3905, 60.3995);
+  await page.reload(); await glReady(page); await page.locator("#locate.on").waitFor();
+  await look(page, 60.399, 5.332, 15);
+  assert.equal(await fogAt(page, 60.395, 5.3305), 0, "ridden: clear");
+  assert.equal(await fogAt(page, 60.395, 5.3315), 0, "~60 m off the road: clear");
+  assert.ok(await fogAt(page, 60.395, 5.338) > 100, "~420 m off: fog");
+  assert.ok(await fogAt(page, 60.4065, 5.3305) > 100, "Stopp 4, not ridden: fog");
+  const got = await coins(page);
+  assert.ok(got.includes("coin-rare") && got.includes("coin-uncommon") && got.includes("coin-grey"), "gold coins by rarity for the stops ridden, grey ahead: " + JSON.stringify(got));
+  assert.ok(await page.locator(".chest.open").count() >= 1, "found chests are open");
+  await page.getByRole("button", { name: "Samling" }).click();
+  await page.getByRole("tab", { name: "Strekninger" }).click();
+  await page.getByText(/^Utforsket: \d+,\d % av kartruta \(ca\. 11 × 11 km\) · \d+,\d km strekninger$/).waitFor();
+  await page.getByRole("button", { name: "Lukk" }).click();
+  await gshot(page, "explored");
+
+  // mid-ride: confirmed on Stopp 2 → 3, then a few polls on to Stopp 4; the ride clears the fog live
+  await playRide(page, 60.3995, 60.4040, { end: false });
+  let busLat = 60.4040;
+  await page.unroute("**/realtime/v2/vehicles/graphql");
+  await page.route("**/realtime/v2/vehicles/graphql", r => r.fulfill({ json: { data: { vehicles: [
+    { vehicleId: "B1", destinationName: "Stopp 4", bearing: 10, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS", serviceJourney: { id: "SJ" },
+      line: { lineRef: "SKY:Line:27", publicCode: "27" }, location: { latitude: busLat, longitude: 5.33 } }] } } }));
+  await context.setGeolocation({ latitude: busLat, longitude: 5.3301 });
+  await page.reload(); await glReady(page);
+  await page.getByText("På bussen ✓").waitFor();
+  const other = []; page.on("request", r => { if (!/vehicles\/graphql|127\.0\.0\.1/.test(r.url())) other.push(r.url()); });
+  const vBefore = vq.length;
+  for (let i = 0; i < 3; i++) { busLat += 0.0005; await context.setGeolocation({ latitude: busLat, longitude: 5.3301 }); await page.evaluate(() => window.__jakt.poll()); }
+  assert.equal(vq.length - vBefore, 3, "one bus request per poll");
+  assert.deepEqual(other.filter(u => !/overpass/.test(u)), [], "no other requests during the ride");
+  await page.locator(".rbus .b", { hasText: "27" }).waitFor();
+  assert.equal(await page.locator(".rbus .you").count(), 1);
+  assert.equal(await page.locator(".medot").count(), 0, "the player sits on the bus");
+  await page.locator(".rstop.next").waitFor();
+  await page.getByText("Neste stopp: Stopp 4").waitFor();
+  await settle(page);
+  assert.equal(await fogAt(page, 60.4035, 5.3305), 0, "ridden live (Stopp 3): clear");
+  assert.equal(await coinOf(page, "NSR:StopPlace:3"), "coin-common", "Stopp 3 passed on this ride: gold (rarity comes at the end)");
+  assert.equal(await coinOf(page, "NSR:StopPlace:4"), "coin-grey");
+  await gshot(page, "ride");
+  // dragging stops following the bus; «Følg bussen» resumes
+  await page.mouse.move(195, 300); await page.mouse.down(); await page.mouse.move(120, 220, { steps: 5 }); await page.mouse.up();
+  await page.getByRole("button", { name: "Følg bussen" }).click();
+  assert.equal(await page.getByRole("button", { name: "Følg bussen" }).isVisible(), false);
+}, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }, { needsGl: true });
+
+t("game map: when its style does not load, the plain map takes over and the game goes on", async env => {
+  const { page, context } = env;
+  await setupPage(env, { busLat: () => 60.45, gl: true });
+  await page.unroute("**/tiles.openfreemap.org/styles/liberty");
+  await page.route("**/tiles.openfreemap.org/styles/liberty", r => r.fulfill({ status: 503, body: "down" }));
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.goto(env.url + "jakt.html");
+  await page.locator(".leaflet-container").waitFor();
+  assert.equal(await page.evaluate(() => window.__jakt.view().kind), "leaflet");
+  assert.equal(await page.locator(".maplibregl-canvas").count(), 0);
+  await expectSoon(async () => await page.locator("path.leaflet-interactive[fill='#2563eb']").count() === 1);   // the player's dot
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+}, {}, { needsGl: true });
+
 const srv = await serve(ROOT), browser = await chromium.launch();
 let failed = 0;
 const only = process.env.E2E_ONLY;   // run only the tests whose name contains this text
-for (const { name, fn, contextOptions } of tests.filter(x => !only || x.name.includes(only))) {
+for (const { name, fn, contextOptions, needsGl } of tests.filter(x => !only || x.name.includes(only))) {
+  if (needsGl && !MAPLIBRE_DIR) { console.log("SKIP -", name, "\n  maplibre-gl is not installed: run npm install (or set MAPLIBRE_DIR to its dist folder)"); continue; }
   const context = await browser.newContext(contextOptions), page = await context.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   try { await fn({ page, context, url: srv.url, errors }); assert.deepEqual(errors, []); console.log("ok -", name); }

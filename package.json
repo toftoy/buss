@@ -7,6 +7,7 @@
     "e2e": "node jakt/test/e2e.js"
   },
   "devDependencies": {
-    "leaflet": "1.9.4"
+    "leaflet": "1.9.4",
+    "maplibre-gl": "4.7.1"
   }
 }
