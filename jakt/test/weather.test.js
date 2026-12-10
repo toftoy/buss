@@ -253,3 +253,35 @@ test("fetcher: expired entries are removed from memory and storage when looked u
   assert.equal(f.peek(pts[0]), null);
   assert.equal([...storage.m.keys()].filter(k => k.startsWith("wx1.")).length, 0);
 });
+
+test("driftOf: carried downwind (towards windFrom + 180°), metres east/north", () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} vs ${b}`);
+  let d = W.driftOf(270, 10, 60);                 // westerly: blows east
+  near(d.x, 600); near(d.y, 0);
+  d = W.driftOf(180, 5, 10);                      // southerly: blows north
+  near(d.x, 0); near(d.y, 50);
+  d = W.driftOf(45, 2, 100);                      // from NE: towards SW
+  near(d.x, -200 / Math.SQRT2); near(d.y, -200 / Math.SQRT2);
+  assert.deepEqual(W.driftOf(null, 5, 10), { x: 0, y: 0 });
+  assert.deepEqual(W.driftOf(90, 0, 10), { x: 0, y: 0 });
+});
+
+test("shadeCover: cloud fraction, none in fog, at least 0.8 while precipitating", () => {
+  assert.equal(W.shadeCover(null), 0);
+  assert.equal(W.shadeCover({ cloud: 0.3, rate: 0 }), 0.3);
+  assert.equal(W.shadeCover({ cloud: 0.3, rate: 0.5 }), 0.8);
+  assert.equal(W.shadeCover({ cloud: 0.95, rate: 2 }), 0.95);
+  assert.equal(W.shadeCover({ cloud: 1, fog: true, rate: 0 }), 0);
+  assert.equal(W.shadeCover({ rate: 0 }), 0.5);
+  assert.equal(W.shadeCover({ cloud: 1.4, rate: 0 }), 1);
+});
+
+test("showerOf: rain shafts only from 0.1 mm/h, stronger with the rate, capped at 1", () => {
+  assert.equal(W.showerOf(null), 0);
+  assert.equal(W.showerOf({ rate: 0.09 }), 0);
+  assert.equal(W.showerOf({ rate: null }), 0);
+  assert.ok(Math.abs(W.showerOf({ rate: 0.1 }) - 0.35) < 1e-9);
+  assert.ok(W.showerOf({ rate: 1 }) > W.showerOf({ rate: 0.3 }));
+  assert.equal(W.showerOf({ rate: 4 }), 1);
+  assert.equal(W.showerOf({ rate: 20 }), 1);
+});
