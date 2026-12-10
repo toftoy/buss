@@ -234,7 +234,10 @@
   // HTTP cache: met.no answers a CORS preflight without Allow-Headers, so the header can't be sent by hand.
   function createFetcher({ fetch: fetchFn = (...a) => fetch(...a), storage = null, now = () => Date.now(), maxPerView = 5 } = {}) {
     const mem = new Map();          // "nc:key" / "lf:key" -> { exp, s } (s null = no data there)
-    const failedUntil = new Map();  // url -> time: back off after a network or server error
+    // After a network error, 429 or 5xx: no requests at all for a while, 2 min doubling to 30 min;
+    // reset by the next successful answer
+    const backoff = { until: 0, ms: 0 };
+    const fail = () => { backoff.ms = backoff.ms ? Math.min(30 * 60000, backoff.ms * 2) : 2 * 60000; backoff.until = now() + backoff.ms; };
     const pending = new Map();      // "nc:key" -> promise
     const PREFIX = "wx1.";
     const sget = k => { try { const v = storage?.getItem(PREFIX + k); return v ? JSON.parse(v) : null; } catch { return null; } };
@@ -253,7 +256,10 @@
     const cached = ck => {
       let e = mem.get(ck);
       if (!e) { e = sget(ck); if (e) mem.set(ck, e); }
-      return e && e.exp > now() ? e : null;
+      if (!e) return null;
+      if (e.exp > now()) return e;
+      mem.delete(ck); try { storage?.removeItem(PREFIX + ck); } catch {}     // expired: don't let storage grow
+      return null;
     };
     let requests = 0;
     const expiresOf = res => {
@@ -266,23 +272,24 @@
       if (hit) return hit;
       if (pending.has(ck)) return pending.get(ck);
       const url = `${kind === "nc" ? NOWCAST : FORECAST}?lat=${cell.lat.toFixed(4)}&lon=${cell.lon.toFixed(4)}`;
-      if ((failedUntil.get(url) || 0) > now()) return null;
+      if (backoff.until > now()) return null;
       if (budget.left <= 0) return null;
       budget.left--; requests++;
       const p = (async () => {
         try {
           const res = await fetchFn(url);
           if (res.status === 422 || res.status === 400) {      // outside the product's area
+            backoff.ms = 0;
             const e = { exp: now() + 6 * 3600000, s: null }; mem.set(ck, e); sset(ck, e); return e;
           }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const json = await res.json();
           const s = kind === "nc" ? parseNowcast(json, now()) : parseForecast(json, now());
           const e = { exp: expiresOf(res), s };
-          mem.set(ck, e); sset(ck, e);
+          mem.set(ck, e); sset(ck, e); backoff.ms = 0;
           return e;
         } catch (err) {
-          failedUntil.set(url, now() + 2 * 60000);
+          fail();                                              // network, 429, 5xx (other 4xx: same, harmless)
           return null;
         } finally { pending.delete(ck); }
       })();

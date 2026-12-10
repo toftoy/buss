@@ -222,3 +222,34 @@ test("fetcher: a failing request backs off instead of retrying on every view", a
   await f.update(pts);
   assert.equal(n, 2);
 });
+
+test("fetcher: one backoff for all requests, doubling from 2 to 30 min on errors, reset on success", async () => {
+  const clock = { t: T0 }; let n = 0, status = 503;
+  const ok = fakeMet({ clock });
+  const f = W.createFetcher({ now: () => clock.t, fetch: async u => { n++; return status === 200 ? ok.fetch(u) : { status, ok: false, headers: { get: () => null }, json: async () => ({}) }; } });
+  const here = W.samplePoints({ lat: 60.39, lon: 5.32 }, null), there = W.samplePoints({ lat: 63.43, lon: 10.39 }, null);
+  await f.update(here); assert.equal(n, 1);
+  await f.update(there); assert.equal(n, 1, "another cell waits too");
+  const waits = [];
+  for (let i = 0; i < 6; i++) {          // find each wait: step a minute at a time until the next request
+    const before = n, start = clock.t;
+    while (n === before) { clock.t += 60000; await f.update(here); }
+    waits.push((clock.t - start) / 60000);
+  }
+  assert.deepEqual(waits, [2, 4, 8, 16, 30, 30]);
+  status = 200; clock.t += 30 * 60000;
+  await f.update(here); assert.ok(n === 8);
+  status = 429; await f.update(there); assert.equal(n, 9);
+  clock.t += 2 * 60000; await f.update(there); assert.equal(n, 10, "back to 2 min after a success");
+});
+
+test("fetcher: expired entries are removed from memory and storage when looked up", async () => {
+  const clock = { t: T0 }, met = fakeMet({ clock, expiresIn: 180000 }), storage = memStorage();
+  const f = W.createFetcher({ fetch: met.fetch, storage, now: () => clock.t });
+  const pts = W.samplePoints({ lat: 60.39, lon: 5.32 }, null);
+  await f.update(pts);
+  assert.equal([...storage.m.keys()].filter(k => k.startsWith("wx1.")).length, 1);
+  clock.t += 181000;
+  assert.equal(f.peek(pts[0]), null);
+  assert.equal([...storage.m.keys()].filter(k => k.startsWith("wx1.")).length, 0);
+});
