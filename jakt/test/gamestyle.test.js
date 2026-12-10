@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { restyleOps, PALETTE, BUILDING_HEIGHT } from "../gamestyle.js";
+import { restyleOps, PALETTE, BUILDING_HEIGHT, labelContrastUnderHaze } from "../gamestyle.js";
+import { LIBERTY } from "./liberty-layers.js";
 
 // A cut of OpenFreeMap's «liberty» layer list
 const LAYERS = [
@@ -56,4 +57,26 @@ test("restyle: low 3D buildings, untouched rail/paths/hospital, shops hidden but
   assert.deepEqual(ops.filter(o => o.id === "poi_r1"), [{ id: "poi_r1", kind: "layout", prop: "visibility", value: "none" }]);
   assert.equal(get(ops, "poi_transit", "text-color"), PALETTE.light.text);
   assert.deepEqual(restyleOps(undefined), []);
+});
+
+test("restyle covers the real liberty layers: land, water, roads, buildings and labels; leaves rail, paths and borders", () => {
+  for (const dark of [false, true]) {
+    const ops = restyleOps(LIBERTY, dark), touched = new Set(ops.map(o => o.id));
+    const want = LIBERTY.filter(l => l.type === "background" || l.type === "fill-extrusion" || l.type === "symbol"
+      || (l.type === "fill" && /^(park|landuse_residential|landcover_(wood|grass|ice|sand)|landuse_(pitch|cemetery)|water|building)$/.test(l.id))
+      || (l.type === "line" && /^waterway_/.test(l.id))
+      || (l.type === "line" && /^(road|tunnel|bridge)_/.test(l.id) && !/rail|path|pedestrian/.test(l.id)));
+    const missed = want.filter(l => !touched.has(l.id)).map(l => l.id);
+    assert.deepEqual(missed, [], "not repainted: " + missed.join());
+    assert.ok(want.length > 70, String(want.length));
+    for (const id of ["road_major_rail", "tunnel_transit_rail_hatching", "road_path_pedestrian", "boundary_2", "park_outline", "aeroway_runway", "natural_earth", "water_intermittent"])
+      assert.ok(!touched.has(id), id + " left as is");
+    assert.equal(get(ops, "tunnel_street_casing", "line-color"), (dark ? PALETTE.dark : PALETTE.light).casing);
+    assert.equal(get(ops, "bridge_street", "line-color"), (dark ? PALETTE.dark : PALETTE.light).minor);
+    assert.deepEqual(ops.filter(o => o.id === "poi_r20").map(o => o.value), ["none"]);
+  }
+});
+test("street labels stay readable under the haze (3:1 or more), light and dark", () => {
+  for (const c of [PALETTE.light, PALETTE.dark]) assert.ok(labelContrastUnderHaze(c) >= 3, `${c.haze}: ${labelContrastUnderHaze(c).toFixed(2)}`);
+  assert.ok(labelContrastUnderHaze({ ...PALETTE.light, haze: "rgba(206,211,208,0.8)" }) < 3, "the old haze was too thick");
 });

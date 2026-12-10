@@ -5,10 +5,10 @@
 export const PALETTE = {
   light: { background: "#f6efd9", forest: "#3faf52", park: "#7fd86d", water: "#38b6f5", ice: "#f4fbff", sand: "#f5dc8c", residential: "#efe5cf",
     building: "#e6d3bb", building3d: "#f4e7d5", motorway: "#ff7847", primary: "#ffa64a", secondary: "#ffd166", minor: "#ffffff", casing: "#d89d68",
-    text: "#2b2a26", halo: "#ffffff", haze: "rgba(206,211,208,0.8)" },
+    text: "#2b2a26", halo: "#ffffff", haze: "rgba(206,211,208,0.5)" },
   dark: { background: "#1c231f", forest: "#1f6d38", park: "#2d8c45", water: "#1a6db1", ice: "#c9d6de", sand: "#8a7440", residential: "#242b26",
     building: "#3a342c", building3d: "#4b443a", motorway: "#e8622b", primary: "#d98a2e", secondary: "#b99a3c", minor: "#4a514c", casing: "#121614",
-    text: "#eef2ef", halo: "#111614", haze: "rgba(8,11,10,0.7)" }
+    text: "#eef2ef", halo: "#111614", haze: "rgba(8,11,10,0.55)" }
 };
 // 3D buildings at this share of their real height: the game map is a board, not a city model
 export const BUILDING_HEIGHT = 0.5;
@@ -49,4 +49,13 @@ export function restyleOps(layers, dark = false) {
     }
   }
   return ops;
+}
+
+// Contrast (WCAG ratio) of a street label (text on the land colour) under the haze: kept at 3:1 or more
+const rgb = c => { const m = /^#(..)(..)(..)$/.exec(c) || /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c); return [1, 2, 3].map(i => c.startsWith("#") ? parseInt(m[i], 16) : Number(m[i])); };
+const lum = ([r, g, b]) => [r, g, b].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+export function labelContrastUnderHaze(c) {
+  const a = Number(/,\s*([\d.]+)\)$/.exec(c.haze)[1]), h = rgb(c.haze), over = x => rgb(x).map((v, i) => a * h[i] + (1 - a) * v);
+  const l1 = lum(over(c.text)), l2 = lum(over(c.background));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
