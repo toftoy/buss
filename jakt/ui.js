@@ -4,6 +4,7 @@ import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, 
 import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
+import { tunnelList, nearTunnel } from "./tunnels.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
@@ -92,6 +93,10 @@ const followBtn = () => { const b = $("follow"); if (b) b.hidden = !ride || foll
 // watch when it goes quiet or the page comes back, and grey the dot out while it is stale.
 const GPS_STALE_MS = 30000, GPS_RESTART_MS = 20000;
 let lastFixAt = 0, watchId = null, gpsDenied = false;
+// Only an accurate fix (≤ 100 m) away from tunnels can count as leaving the bus: in a tunnel the phone has
+// no fix or only a coarse cell-tower guess, and the bus's reported position runs ahead or freezes.
+const GOOD_FIX_M = 100;
+let lastFixGood = false;
 const freshMe = () => me && Date.now() - lastFixAt <= GPS_STALE_MS ? me : null;
 function markStale() {
   const stale = !!me && Date.now() - lastFixAt > GPS_STALE_MS;
@@ -114,6 +119,7 @@ setInterval(() => {
 }, 10000);
 function onFix(p) {
   lastFixAt = Date.now();
+  lastFixGood = !(p.coords.accuracy > GOOD_FIX_M);
   const next = { lat: p.coords.latitude, lon: p.coords.longitude };
   if (typeof p.coords.heading === "number" && !isNaN(p.coords.heading)) myHeading = p.coords.heading;
   me = next; meMarker.setLatLng([me.lat, me.lon]);
@@ -453,6 +459,13 @@ zen.addEventListener("pointerdown", () => { clearTimeout(holdTimer); holdTimer =
 for (const ev of ["pointerup", "pointercancel", "pointerleave"]) zen.addEventListener(ev, () => clearTimeout(holdTimer));
 
 // ---------- Ride loop ----------
+// Tunnels near the player or the bus: no misses there (the list is read once per area, not per poll)
+let tunnelsFor = null;
+function inTunnelArea(...pts) {
+  const cs = codespace();
+  if (tunnelsFor?.cs !== cs) { let ls = null; try { ls = localStorage; } catch {} tunnelsFor = { cs, list: tunnelList(ls, cs) }; }
+  return pts.some(p => nearTunnel(p, tunnelsFor.list));
+}
 function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
 async function pollOnce() {
   if (!ride || ride.state === "ended") return;
@@ -463,7 +476,7 @@ async function pollOnce() {
   const bus = vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
   const gap = hiddenGap && ride.zen, before = ride.samples.length;
-  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me: freshMe(), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
+  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me: freshMe(), meNew: lastFixGood && !inTunnelArea(me, bus), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
   if (bus) lastBus = bus;
