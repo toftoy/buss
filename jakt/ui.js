@@ -44,37 +44,59 @@ const codespace = () => { const cs = (ride?.lineRef || "").split(":")[0]; return
 const patternsFor = async r => { try { return await fetchPatterns(r.lineRef || `${codespace()}:Line:${r.line}`); } catch { return []; } };
 
 // ---------- Map ----------
-// The game map (MapLibre, map-gl.js) when WebGL and MapLibre are there. Otherwise, or if its style
-// does not load, the plain Leaflet map (map-leaflet.js), fetched only then. Both have one interface.
-const LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min";
-const loadFile = src => new Promise((resolve, reject) => {
+// The game map (MapLibre, map-gl.js) when MapLibre loads and WebGL works. Otherwise, or if its style
+// does not load or WebGL is lost, the plain Leaflet map (map-leaflet.js), fetched only then. Both have
+// one interface. Nothing waits for them: the page starts with no map and draws everything on it once
+// one is there.
+const MAPLIBRE = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl", LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min";
+const LOAD_MS = 8000;
+const loadFile = (src, ms = LOAD_MS) => new Promise((resolve, reject) => {
   const css = src.endsWith(".css"), el = document.createElement(css ? "link" : "script");
+  const timer = setTimeout(() => reject(new Error("Fikk ikke lastet " + src + " i tide")), ms);
+  el.crossOrigin = "anonymous";
   if (css) { el.rel = "stylesheet"; el.href = src; } else el.src = src;
-  el.onload = resolve; el.onerror = () => reject(new Error("Fikk ikke lastet " + src)); document.head.append(el);
+  el.onload = () => { clearTimeout(timer); resolve(); };
+  el.onerror = () => { clearTimeout(timer); reject(new Error("Fikk ikke lastet " + src)); };
+  document.head.append(el);
 });
-// No map at all (offline and no Leaflet): the game still works without one
+// No map (still loading, or offline and no Leaflet): the game works without one
 const noMap = () => ({ kind: "none", on() {}, getZoom: () => 14, setView() {}, setMe() {}, setBus() {}, setRideLines() {}, setRideStops() {}, clearRide() {}, follow() {},
   setTreasures() {}, setStretches() {}, setExplore() {}, setCoins() {}, setLandmarks() {}, destroy() {} });
-async function leafletMap(centre, zoom) {
-  try { if (!window.L) await Promise.all([loadFile(LEAFLET + ".css"), loadFile(LEAFLET + ".js")]); return createLeafletMap($("map"), { centre, zoom }); }
-  catch { return noMap(); }
+const mapCentre = () => me || lastBus || { lat: region().centre[0], lon: region().centre[1] };
+// Each map gets its own box in #map, so a fallback can be built while the failed one is still there
+function inBox(make) {
+  const box = document.createElement("div"); box.className = "mapbox"; $("map").append(box);
+  try { const m = make(box), destroy = m.destroy; m.destroy = () => { destroy(); box.remove(); }; return m; }
+  catch (e) { box.remove(); throw e; }
 }
-let mv = null, booted = false, glFailed = false;
-if (glAvailable()) {
-  try { mv = createGlMap($("map"), { centre: region().centre, zoom: 14, controls: $("mapctl"), onFail: () => { glFailed = true; if (booted) toLeaflet(); } }); }
-  catch (e) { console.warn("Spillkart:", e); mv = null; }
+async function leafletMap() {
+  const at = mapCentre();
+  try { if (!window.L) await Promise.all([loadFile(LEAFLET + ".css"), loadFile(LEAFLET + ".js")]); return inBox(box => createLeafletMap(box, { centre: [at.lat, at.lon], zoom: me ? 16 : 14 })); }
+  catch (e) { console.warn("Kart:", e.message); return noMap(); }
 }
-if (!mv) mv = await leafletMap(region().centre, 14);
-mv.on("*", onMapEvent);
-// The game map failed after the page had started: the same things on the plain map
-async function toLeaflet() {
-  const at = me || lastBus || { lat: region().centre[0], lon: region().centre[1] };
-  mv.destroy(); mv = noMap();
-  const next = await leafletMap([at.lat, at.lon], 15);
-  mv = next; mv.on("*", onMapEvent);
+async function gameMap() {
+  try {
+    if (!window.maplibregl) await Promise.all([loadFile(MAPLIBRE + ".css"), loadFile(MAPLIBRE + ".js")]);
+    if (glAvailable()) {
+      const at = mapCentre();
+      return inBox(box => createGlMap(box, { centre: [at.lat, at.lon], zoom: me ? 16 : 14, controls: $("mapctl"),
+        canBounce: () => !(ride && following), onFail: () => useMap(leafletMap()) }));
+    }
+  } catch (e) { console.warn("Spillkart:", e.message); }
+  return leafletMap();
+}
+let mv = noMap(), nextMap = null, booted = false;
+function useMap(p) { p.then(m => { nextMap?.destroy(); nextMap = m; if (booted) adoptMap(); }); }
+// A map is ready (or replaces one that failed): everything the game shows goes onto it
+function adoptMap() {
+  if (!nextMap) return;
+  mv.destroy(); mv = nextMap; nextMap = null;
+  mv.on("*", onMapEvent);
   coinSig = liveSig = chestSig = null; drawnSig = null;
-  showMe(); drawTreasures(); refreshExplore(); drawRide();
+  showMe(); if (me && !(ride && following)) centreOnMe();
+  drawTreasures(); refreshExplore(); drawRide();
 }
+useMap(gameMap());
 // Jump to the player: once on the first fix (unless they already moved the map), and on the button
 let centredOnce = false, wantCentre = false;
 // During a ride the map follows the bus until the player drags it or zooms; «Følg bussen» resumes.
@@ -147,9 +169,17 @@ function pinHere(p) {
   const day = dateKey(Date.now()), before = pinsOf(day), pins = pinCell(before, p);
   if (pins !== before) { pinsByDay = prunePins({ ...pinsByDay, [day]: pins }); lsSet(PIN_KEY, JSON.stringify(pinsByDay)); }
 }
+// One fetch per cell at a time: callers that come while it runs (the map arriving, a GPS fix) share it
+const stopFetches = new Map();
 async function stopPool(key) {
   let pool = await store.getCache("stops:" + key);
-  if (!pool) { try { pool = await fetchBusStops(cellBox(cellFromKey(key))); await store.setCache("stops:" + key, pool, WEEK); } catch { pool = []; } }
+  if (!pool) {
+    if (!stopFetches.has(key)) stopFetches.set(key, (async () => {
+      try { const p = await fetchBusStops(cellBox(cellFromKey(key))); await store.setCache("stops:" + key, p, WEEK); return p; } catch { return []; }
+      finally { stopFetches.delete(key); }
+    })());
+    pool = await stopFetches.get(key);
+  }
   if (pool.length && pools.get(key) !== pool) { pools.set(key, pool); refreshCoins(); }
   return pool;
 }
@@ -560,6 +590,7 @@ $("openCollection").onclick = openCollection;
 
 // ---------- Start ----------
 renderHeader(); drawTreasures(); refreshExplore();
+booted = true; adoptMap();   // everything above is set up: a map that is ready can be used
 const expired = ride && ride.state !== "ended" ? expireIfStale(ride, Date.now()) : null;
 if (expired?.state === "ended") finish(expired);   // left for over 10 min: score it as it was, then clear
 else if (ride && ride.state !== "ended") {
@@ -568,7 +599,6 @@ else if (ride && ride.state !== "ended") {
   following = true; primeToasts = true; ensureRarity();   // what was earned before the reload is not toasted again
   keepAwake(); await updateLive(); showRide();
 } else showStart();
-booted = true; if (glFailed) toLeaflet();
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
 // Nothing on the map moves while the page is hidden (CSS animations are paused on html.away)
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("away", document.hidden));

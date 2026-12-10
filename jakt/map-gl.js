@@ -7,18 +7,25 @@ import { fogStrokes } from "./explore.js";
 import { busHtml } from "./map-leaflet.js";
 
 export const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const PITCH = 35, LOAD_TIMEOUT_MS = 20000;
+const PITCH = 35, STYLE_TIMEOUT_MS = 15000, CONTEXT_LOST_MS = 5000;
+const FOG_MIN_ZOOM = 10;   // Leaflet scale: further out the corridors are a few pixels wide, so no fog
 // The fog canvas has one pixel per two CSS pixels: the haze is soft anyway, the browser's upscaling
 // blurs its edge for free, and a phone fills 1/16 of the pixels of a 2x canvas
 const FOG_SCALE = 0.5;
 const COIN_MINZOOM = 14, LANDMARK_MINZOOM = 12;   // MapLibre zoom (one less than Leaflet's for the same scale)
+const COIN_MAX = 150;          // coin markers at most (the nearest to the centre of the view)
+const BOUNCE_EVERY_MS = 60000; // the chests hop at most once a minute
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const empty = () => ({ type: "FeatureCollection", features: [] });
 const darkMq = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 
 export function glAvailable() {
   if (!window.maplibregl?.Map) return false;
-  try { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); } catch { return false; }
+  try {
+    const c = document.createElement("canvas"), gl = c.getContext("webgl2") || c.getContext("webgl");
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();   // the probe's context is not kept (phones allow only a few)
+    return !!gl;
+  } catch { return false; }
 }
 
 // ---------- Sprites (drawn once on a canvas, at 2x) ----------
@@ -26,24 +33,6 @@ function sprite(size, draw) {
   const s = size * 2, c = document.createElement("canvas"); c.width = c.height = s;
   const x = c.getContext("2d"); x.scale(2, 2); draw(x, size);
   return { width: s, height: s, data: new Uint8Array(x.getImageData(0, 0, s, s).data.buffer) };
-}
-const COINS = {
-  "coin-grey": ["#f1f3f1", "#a5ada9", "#7c8580"], "coin-common": ["#fff3b0", "#e9ad12", "#a9740a"],
-  "coin-uncommon": ["#fff3b0", "#e9ad12", "#1f9d55"], "coin-rare": ["#fff3b0", "#e9ad12", "#8b3fe0"]
-};
-function coinSprite([hi, lo, rim], rare) {
-  return sprite(24, (x, s) => {
-    const g = x.createRadialGradient(s * 0.38, s * 0.34, 1, s / 2, s / 2, s / 2);
-    g.addColorStop(0, hi); g.addColorStop(1, lo);
-    x.beginPath(); x.arc(s / 2, s / 2, s / 2 - 2, 0, 2 * Math.PI); x.fillStyle = g; x.fill();
-    x.lineWidth = rare ? 3 : 2; x.strokeStyle = rim; x.stroke();
-    x.beginPath(); x.arc(s / 2, s / 2, s / 2 - 6, 0, 2 * Math.PI); x.lineWidth = 1.2; x.strokeStyle = "rgba(255,255,255,.6)"; x.stroke();
-    if (rare) {   // a star for a rare card
-      x.beginPath();
-      for (let i = 0; i < 10; i++) { const r = i % 2 ? 2.2 : 5, a = -Math.PI / 2 + i * Math.PI / 5; x.lineTo(s / 2 + r * Math.cos(a), s / 2 + r * Math.sin(a)); }
-      x.closePath(); x.fillStyle = rim; x.fill();
-    }
-  });
 }
 const landmarkSprite = () => sprite(24, (x, s) => {
   x.beginPath(); x.arc(s / 2, s / 2, s / 2 - 2, 0, 2 * Math.PI); x.fillStyle = "#fff"; x.fill(); x.lineWidth = 2.5; x.strokeStyle = "#e0523f"; x.stroke();
@@ -55,24 +44,30 @@ const CHEST = `<svg viewBox="0 0 28 26" aria-hidden="true"><path class="lid" d="
 const CHEST_OPEN = `<svg viewBox="0 0 28 26" aria-hidden="true"><path d="M4 4l20-2 1 6H4z" fill="#c8733a" stroke="#5b2e12" stroke-width="1.5"/>
   <path d="M3 11h22v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#a4552a" stroke="#5b2e12" stroke-width="1.5"/><ellipse cx="14" cy="11.5" rx="10" ry="2.2" fill="#3a1c0a"/></svg>`;
 
-export function createGlMap(el, { centre, zoom, controls, onFail }) {
+export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = () => true }) {
   const ml = window.maplibregl;
   const map = new ml.Map({
     container: el, style: STYLE_URL, center: [centre[1], centre[0]], zoom: zoom - 1, pitch: PITCH, maxPitch: 60,
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),   // a 3x phone screen costs a lot to fill; 2x looks the same
-    attributionControl: { compact: true }, fadeDuration: 0
+    attributionControl: { compact: true }, fadeDuration: 0,
+    locale: { "Marker.Title": "Kartmerke", "AttributionControl.ToggleAttribution": "Vis eller skjul kilder", "Map.Title": "Kart" }
   });
   const listeners = [];
   const emit = (...a) => listeners.forEach(f => f(...a));
+  // Give up on the game map (the page then uses the plain one) only when the style itself cannot be
+  // fetched or parsed, or WebGL is lost for good. A missing tile, glyph or sprite is not a reason.
   let loaded = false, failed = false, dark = !!darkMq?.matches;
-  const fail = why => { if (loaded || failed) return; failed = true; console.warn("Spillkart:", why); onFail?.(); };
-  const timer = setTimeout(() => fail("timeout"), LOAD_TIMEOUT_MS);
-  map.on("error", e => { if (!loaded) fail(e?.error?.message || "error"); });
+  const fail = why => { if (failed) return; failed = true; clearTimeout(timer); clearTimeout(lostTimer); console.warn("Spillkart:", why); onFail?.(); };
+  const timer = setTimeout(() => { if (!loaded) fail("the style did not load"); }, STYLE_TIMEOUT_MS);
+  map.on("error", e => { if (!loaded && !e?.tile && !e?.sourceId && !e?.source) fail(e?.error?.message || "style error"); });
+  let lostTimer = null;
+  map.getCanvas().addEventListener("webglcontextlost", () => { clearTimeout(lostTimer); lostTimer = setTimeout(() => fail("WebGL context lost"), CONTEXT_LOST_MS); });
+  map.getCanvas().addEventListener("webglcontextrestored", () => { clearTimeout(lostTimer); fogSig = null; drawFog(); });
   map.on("dragstart", () => emit("drag"));
   map.on("zoomstart", e => { if (e.originalEvent) emit("zoom"); });   // only the player's own zoom (pinch, wheel, double tap)
 
   // ---------- Sources and layers (kept until the style has loaded) ----------
-  const data = { stretches: empty(), ride: empty(), coins: empty(), landmarks: empty() };
+  const data = { stretches: empty(), ride: empty(), landmarks: empty() };
   const setData = (name, fc) => { data[name] = fc; if (loaded) map.getSource(name)?.setData(fc); };
   let rideColour = "#1f7a4d", rideCasing = "#fff";
   const accent = () => dark ? "#4cc28a" : "#1f7a4d";
@@ -82,17 +77,16 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
     }
     if (map.getLayer("stretches")) map.setPaintProperty("stretches", "line-color", accent());
   }
-  map.on("load", () => {
+  // At style load, before any tile is drawn: the unpainted liberty style never shows
+  map.on("style.load", () => {
+    if (loaded) return;
     loaded = true; clearTimeout(timer);
     restyle();
-    for (const [k, v] of Object.entries(COINS)) map.addImage(k, coinSprite(v, k === "coin-rare"), { pixelRatio: 2 });
     map.addImage("landmark", landmarkSprite(), { pixelRatio: 2 });
     for (const k of Object.keys(data)) map.addSource(k, { type: "geojson", data: data[k] });
     map.addLayer({ id: "stretches", type: "line", source: "stretches", layout: { "line-cap": "round", "line-join": "round" },
       paint: { "line-color": accent(), "line-opacity": ["case", [">", ["get", "n"], 0], 0.8, 0.3],
         "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.5, 16, ["+", 2, ["min", 6, ["get", "n"]]]] } });
-    map.addLayer({ id: "ride-ahead", type: "line", source: "ride", filter: ["==", ["get", "kind"], "ahead"], layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": rideColour, "line-width": 4, "line-opacity": 0.6, "line-dasharray": [0.1, 2.4] } });
     map.addLayer({ id: "ride-casing", type: "line", source: "ride", filter: ["==", ["get", "kind"], "ridden"], layout: { "line-cap": "round", "line-join": "round" },
       paint: { "line-color": rideCasing, "line-width": 12, "line-opacity": 0.9 } });
     map.addLayer({ id: "ride-ridden", type: "line", source: "ride", filter: ["==", ["get", "kind"], "ridden"], layout: { "line-cap": "round", "line-join": "round" },
@@ -100,20 +94,16 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
     map.addLayer({ id: "landmarks", type: "symbol", source: "landmarks", minzoom: LANDMARK_MINZOOM,
       layout: { "icon-image": "landmark", "icon-allow-overlap": true, "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.7, 16, 1] },
       paint: { "icon-opacity": ["case", ["get", "got"], 1, 0.55] } });
-    map.addLayer({ id: "coins", type: "symbol", source: "coins", minzoom: COIN_MINZOOM,
-      layout: { "icon-image": ["get", "coin"], "icon-allow-overlap": true, "symbol-sort-key": ["get", "rank"],
-        "icon-size": ["interpolate", ["linear"], ["zoom"], COIN_MINZOOM, 0.7, 17, 1.15] } });
-    for (const id of ["coins", "landmarks"]) {
+    for (const id of ["landmarks"]) {
       map.on("click", id, e => {
         const f = e.features?.[0]; if (!f) return;
-        const what = id === "coins" ? (f.properties.got ? "Kortet er ditt" : "Ta bussen forbi for å få kortet") : f.properties.got ? "Landemerke · i samlingen" : "Landemerke · sett";
-        popup([...f.geometry.coordinates], `<b>${esc(f.properties.name)}</b><br><span class="muted">${what}</span>`);
+        popup([...f.geometry.coordinates], `<b>${esc(f.properties.name)}</b><br><span class="muted">${f.properties.got ? "Landemerke · i samlingen" : "Landemerke · sett"}</span>`);
       });
       map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
     }
     emit("view", view());
-    drawFog();
+    placeCoins(); drawFog();
   });
   let pop = null;
   const popup = (lngLat, html) => { pop?.remove(); pop = new ml.Popup({ closeButton: false, offset: 14, className: "gamepop" }).setLngLat(lngLat).setHTML(html).addTo(map); };
@@ -126,8 +116,13 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
   // explored area changed, and when the area changes; never on a timer of its own.
   const fog = document.createElement("canvas");
   fog.className = "jakt-fog"; fog.setAttribute("aria-hidden", "true");
-  map.getCanvas().after(fog);
-  const fx = fog.getContext("2d");
+  // Above the fog: the route ahead of the ride (it leads into unexplored land, so it must not be hazed).
+  // Coins, chests and the ride's markers are HTML markers, above both.
+  const top = document.createElement("canvas");
+  top.className = "jakt-fog jakt-top"; top.setAttribute("aria-hidden", "true");
+  map.getCanvas().after(fog, top);
+  const fx = fog.getContext("2d"), tx = top.getContext("2d");
+  let ahead = null;   // [[lat, lon], …] or null
   let explore = { lines: [], dots: [] }, extra = { lines: [], dots: [] }, fogVersion = 0, fogSig = null;
   const stats = { draws: 0, ms: 0, lastMs: 0, points: 0 };
   function radiusRows(W, H) {
@@ -148,11 +143,32 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
     const c = map.getCenter(), sig = [c.lng, c.lat, map.getZoom(), map.getBearing(), map.getPitch(), W, H, fogVersion, dark].join();
     if (sig === fogSig) return;
     fogSig = sig;
-    const t0 = performance.now(), pr = FOG_SCALE, fw = Math.ceil(W * pr), fh = Math.ceil(H * pr);
+    // Mercator → screen with the camera's pixel matrix (what map.project does, minus its object
+    // churn; MapLibre is pinned at 4.7.1); map.project if that internal is ever missing
+    const tr = map.transform, m = tr?.pixelMatrix, ws = tr?.worldSize, D = Math.PI / 180;
+    const project = m?.length === 16 && ws > 0 ? (lat, lon) => {
+      const x = (lon + 180) / 360 * ws, y = (0.5 - Math.log(Math.tan(Math.PI / 4 + lat * D / 2)) / (2 * Math.PI)) * ws;
+      const w = m[3] * x + m[7] * y + m[15];
+      return [(m[0] * x + m[4] * y + m[12]) / w, (m[1] * x + m[5] * y + m[13]) / w];
+    } : (lat, lon) => { const p = map.project([lon, lat]); return [p.x, p.y]; };
+    const t0 = performance.now();
+    // the route ahead, crisp (full resolution), dotted in the line colour
+    const tw = cv.width, th = cv.height, tpr = tw / W;
+    if (top.width !== tw || top.height !== th) { top.width = tw; top.height = th; top.style.width = W + "px"; top.style.height = H + "px"; }
+    tx.setTransform(1, 0, 0, 1, 0, 0); tx.clearRect(0, 0, tw, th);
+    if (ahead?.length >= 2) {
+      tx.setTransform(tpr, 0, 0, tpr, 0, 0);
+      tx.beginPath(); for (const [la, lo] of ahead) { const p = project(la, lo); tx.lineTo(p[0], p[1]); }
+      tx.lineCap = "round"; tx.lineJoin = "round"; tx.setLineDash([0.1, 10]);
+      tx.lineWidth = 7; tx.strokeStyle = dark ? "rgba(0,0,0,.55)" : "rgba(255,255,255,.9)"; tx.stroke();   // a halo so the dots read on any colour
+      tx.lineWidth = 4.5; tx.strokeStyle = rideColour; tx.stroke(); tx.setLineDash([]);
+    }
+    const pr = FOG_SCALE, fw = Math.ceil(W * pr), fh = Math.ceil(H * pr);
     if (fog.width !== fw || fog.height !== fh) { fog.width = fw; fog.height = fh; fog.style.width = fw / pr + "px"; fog.style.height = fh / pr + "px"; }
     fx.setTransform(1, 0, 0, 1, 0, 0);
     fx.globalCompositeOperation = "source-over"; fx.globalAlpha = 1;
     fx.clearRect(0, 0, fog.width, fog.height);
+    if (map.getZoom() + 1 < FOG_MIN_ZOOM) { stats.draws++; return; }   // zoomed far out: no fog
     fx.fillStyle = (dark ? PALETTE.dark : PALETTE.light).haze; fx.fillRect(0, 0, fog.width, fog.height);
     fx.setTransform(pr, 0, 0, pr, 0, 0);
     fx.globalCompositeOperation = "destination-out";
@@ -164,14 +180,6 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
       return m / (rows[k].mpp + (rows[k + 1].mpp - rows[k].mpp) * f);
     };
     const b = map.getBounds(), vb = { minLat: b.getSouth(), maxLat: b.getNorth(), minLon: b.getWest(), maxLon: b.getEast() };
-    // Mercator → screen with the camera's pixel matrix (what map.project does, minus its object
-    // churn; MapLibre is pinned at 4.7.1); map.project if that internal is ever missing
-    const tr = map.transform, m = tr?.pixelMatrix, ws = tr?.worldSize, D = Math.PI / 180;
-    const project = m?.length === 16 && ws > 0 ? (lat, lon) => {
-      const x = (lon + 180) / 360 * ws, y = (0.5 - Math.log(Math.tan(Math.PI / 4 + lat * D / 2)) / (2 * Math.PI)) * ws;
-      const w = m[3] * x + m[7] * y + m[15];
-      return [(m[0] * x + m[4] * y + m[12]) / w, (m[1] * x + m[5] * y + m[13]) / w];
-    } : (lat, lon) => { const p = map.project([lon, lat]); return [p.x, p.y]; };
     const { buckets, points } = fogStrokes([...explore.lines, ...extra.lines], [...explore.dots, ...extra.dots], project, radiusAt, vb);
     fx.lineCap = "round"; fx.lineJoin = "round";
     const paths = buckets.map(bk => {
@@ -198,10 +206,44 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
   map.on("rotate", busTurn);
   const stopMarkers = new Map();
   const chests = new Map();   // id → { m, opened }
-  // The chests bounce a few times after the map settles (3 × 1.1 s), then stand still: no endless animation
-  let bounce = false;
-  map.on("moveend", () => { bounce = !bounce; el.classList.toggle("bounce-a", bounce); el.classList.toggle("bounce-b", !bounce); emit("view", view()); });
-  el.classList.add("bounce-b");
+  // The chests hop three times (3 × 1.1 s) when the player has moved the map, at most once a minute
+  // and never while the map follows the bus; otherwise they stand still
+  let bounce = false, lastBounce = -Infinity, bounceTimer = null;
+  map.on("moveend", e => {
+    emit("view", view()); placeCoins();
+    if (!e.originalEvent || !canBounce() || performance.now() - lastBounce < BOUNCE_EVERY_MS) return;
+    lastBounce = performance.now(); bounce = !bounce;
+    el.classList.toggle("bounce-a", bounce); el.classList.toggle("bounce-b", !bounce);
+    clearTimeout(bounceTimer); bounceTimer = setTimeout(() => el.classList.remove("bounce-a", "bounce-b"), 3500);
+  });
+  // A marker the keyboard can reach: Enter or Space does what a tap does
+  const pressable = (e, label, fn) => {
+    e.setAttribute("role", "button"); e.tabIndex = 0; e.setAttribute("aria-label", label);
+    e.addEventListener("click", ev => { ev.stopPropagation(); fn(); });
+    e.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); fn(); } });
+  };
+
+  // ---------- Coins: HTML markers above the fog, for the stops in view when zoomed in ----------
+  let coinData = [];
+  const coins = new Map();   // id → { m, coin }
+  const COIN_TEXT = { "coin-grey": "ikke samlet ennå", "coin-common": "kortet er ditt", "coin-uncommon": "kortet er ditt (uvanlig)", "coin-rare": "kortet er ditt (sjelden)" };
+  function placeCoins() {
+    const want = new Map();
+    if (loaded && map.getZoom() >= COIN_MINZOOM) {
+      const b = map.getBounds(), padLat = (b.getNorth() - b.getSouth()) * 0.15, padLon = (b.getEast() - b.getWest()) * 0.15, c = map.getCenter();
+      const inside = coinData.filter(f => { const [lo, la] = f.geometry.coordinates; return la >= b.getSouth() - padLat && la <= b.getNorth() + padLat && lo >= b.getWest() - padLon && lo <= b.getEast() + padLon; });
+      const d = f => (f.geometry.coordinates[0] - c.lng) ** 2 * 0.25 + (f.geometry.coordinates[1] - c.lat) ** 2;
+      for (const f of inside.sort((x, y) => d(x) - d(y)).slice(0, COIN_MAX)) want.set(f.properties.id, f);
+    }
+    for (const [id, c] of coins) if (want.get(id)?.properties.coin !== c.coin) { c.m.remove(); coins.delete(id); }
+    for (const [id, f] of want) if (!coins.has(id)) {
+      const { name, coin } = f.properties, m = marker("", `coin ${coin}`).setLngLat(f.geometry.coordinates).addTo(map), e = m.getElement();
+      e.style.zIndex = String(f.properties.rank); e.dataset.id = id;   // gold over grey
+      pressable(e, `${name}: ${COIN_TEXT[coin]}`, () => popup(f.geometry.coordinates, `<b>${esc(name)}</b><br><span class="muted">${coin === "coin-grey" ? "Ta bussen forbi for å få kortet" : "Kortet er ditt"}</span>`));   // after addTo, which sets its own label
+      coins.set(id, { m, coin });
+    }
+  }
+  const setAhead = pts => { const next = pts?.length >= 2 ? pts : null; if (next || ahead) { ahead = next; fogVersion++; drawFog(); } };
 
   // ---------- Controls: north up (shown when the map is turned) ----------
   let north = null;
@@ -235,13 +277,14 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
       if (key !== busKey) { busMarker.getElement().innerHTML = busHtml(b, o); busKey = key; busBearing = b.bearing; busTurn(); }
       busMarker.setLngLat([b.lon, b.lat]);
     },
-    setRideLines({ ahead, ridden, colour, casing }) {
+    setRideLines({ ahead: aheadPts, ridden, colour, casing }) {
       if (colour !== rideColour || casing !== rideCasing) {
         rideColour = colour; rideCasing = casing;
-        if (loaded) { map.setPaintProperty("ride-ahead", "line-color", colour); map.setPaintProperty("ride-ridden", "line-color", colour); map.setPaintProperty("ride-casing", "line-color", casing); }
+        if (loaded) { map.setPaintProperty("ride-ridden", "line-color", colour); map.setPaintProperty("ride-casing", "line-color", casing); }
       }
       const f = (kind, pts) => pts?.length >= 2 ? [{ type: "Feature", properties: { kind }, geometry: { type: "LineString", coordinates: pts.map(([la, lo]) => [lo, la]) } }] : [];
-      setData("ride", { type: "FeatureCollection", features: [...f("ahead", ahead), ...f("ridden", ridden)] });
+      setData("ride", { type: "FeatureCollection", features: f("ridden", ridden) });
+      setAhead(aheadPts);
     },
     setRideStops(list) {
       const want = new Map(list.map(s => [s.key, s]));
@@ -251,7 +294,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
         stopMarkers.set(k, m.setLngLat([s.lon, s.lat]).addTo(map));
       }
     },
-    clearRide() { setData("ride", empty()); for (const m of stopMarkers.values()) m.remove(); stopMarkers.clear(); busMarker?.remove(); busMarker = null; busKey = null; },
+    clearRide() { setData("ride", empty()); setAhead(null); for (const m of stopMarkers.values()) m.remove(); stopMarkers.clear(); busMarker?.remove(); busMarker = null; busKey = null; },
     // Keep the bus centred and the next stop in view: zoom out only as far as needed, never in
     follow(at, nx) {
       if (nx && !inView(nx, 0.15)) {
@@ -259,15 +302,17 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
         for (let z = map.getZoom(); !inView(nx, 0.15) && z > 8; ) { z -= 0.25; map.jumpTo({ zoom: z }); }
       } else map.easeTo({ center: [at.lon, at.lat], duration: 600 });
     },
-    // Chests: closed and bouncing until found today, then open and faded
+    // Chests: closed until found today, then open and faded
     setTreasures(list) {
       const want = new Map(list.map(t => [t.id, t]));
       for (const [id, c] of chests) if (!want.has(id) || want.get(id).opened !== c.opened) { c.m.remove(); chests.delete(id); }
       for (const [id, t] of want) if (!chests.has(id)) {
         const m = marker(`<span class="ch-b">${t.opened ? CHEST_OPEN : CHEST}</span>`, `chest${t.opened ? " open" : ""}`, { anchor: "bottom", offset: [0, -6] });   // stands on its stop's coin
-        const e = m.getElement(); e.title = `${t.opened ? "Funnet: " : "Skatt: "}${t.item} ved ${t.name}`;
-        e.addEventListener("click", ev => { ev.stopPropagation(); popup([t.lon, t.lat], `<b>${esc(t.opened ? "Funnet i dag" : "Skatt")}</b><br>${esc(t.item)} ved ${esc(t.name)}`); });
-        chests.set(id, { m: m.setLngLat([t.lon, t.lat]).addTo(map), opened: t.opened });
+        m.setLngLat([t.lon, t.lat]).addTo(map);
+        const e = m.getElement(), label = `${t.opened ? "Funnet i dag" : "Skatt"}: ${t.item} ved ${t.name}`;
+        e.title = label;
+        pressable(e, label, () => popup([t.lon, t.lat], `<b>${esc(t.opened ? "Funnet i dag" : "Skatt")}</b><br>${esc(t.item)} ved ${esc(t.name)}`));
+        chests.set(id, { m, opened: t.opened });
       }
     },
     setStretches(lines) {
@@ -279,8 +324,8 @@ export function createGlMap(el, { centre, zoom, controls, onFail }) {
       if (live) extra = live;
       fogVersion++; drawFog();
     },
-    setCoins(features) { setData("coins", { type: "FeatureCollection", features }); },
+    setCoins(features) { coinData = features; placeCoins(); },
     setLandmarks(features) { setData("landmarks", { type: "FeatureCollection", features }); },
-    destroy() { clearTimeout(timer); darkMq?.removeEventListener?.("change", onTheme); north?.remove(); el.classList.remove("bounce-a", "bounce-b"); try { map.remove(); } catch {} el.innerHTML = ""; }
+    destroy() { clearTimeout(timer); clearTimeout(lostTimer); clearTimeout(bounceTimer); failed = true; darkMq?.removeEventListener?.("change", onTheme); north?.remove(); el.classList.remove("bounce-a", "bounce-b"); try { map.remove(); } catch {} }
   };
 }

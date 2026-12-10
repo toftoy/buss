@@ -522,8 +522,20 @@ const fogAt = (page, lat, lon) => page.evaluate(([lat, lon]) => {
   const [x, y] = window.__jakt.view().project({ lat, lon }), c = document.querySelector(".jakt-fog"), pr = c.width / parseFloat(c.style.width);
   return c.getContext("2d").getImageData(Math.round(x * pr), Math.round(y * pr), 1, 1).data[3];
 }, [lat, lon]);
-const coinOf = (page, id) => page.evaluate(id => window.__jakt.view().map.querySourceFeatures("coins").find(f => f.properties.id === id)?.properties.coin, id);
-const coins = page => page.evaluate(() => window.__jakt.view().map.queryRenderedFeatures({ layers: ["coins"] }).map(f => f.properties.coin).sort());
+// Coins are HTML markers: their kind is in the class
+const coinOf = (page, id) => page.evaluate(id => [...document.querySelector(`.coin[data-id="${id}"]`)?.classList || []].find(c => c.startsWith("coin-")), id);
+const coins = page => page.evaluate(() => [...document.querySelectorAll(".coin")].map(e => [...e.classList].find(c => c.startsWith("coin-"))).sort());
+// The colour on screen at a CSS pixel (from a real screenshot, decoded in the page)
+async function pixelAt(page, x, y) {
+  const png = (await page.screenshot({ clip: { x: x - 1, y: y - 1, width: 3, height: 3 }, animations: "disabled" })).toString("base64");
+  return page.evaluate(async b64 => {
+    const img = new Image(); img.src = "data:image/png;base64," + b64; await img.decode();
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const x = c.getContext("2d"); x.drawImage(img, 0, 0);
+    return [...x.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data.slice(0, 3)];
+  }, png);
+}
+const colourDist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const centreOf = loc => loc.evaluate(e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
 // Rides played in the page with the game's own pure modules (no waiting 30 s for real confirmation):
 // along the test line from lat0 to lat1; `end` stores it as a finished ride, else it is left active
 async function playRide(page, lat0, lat1, { end = true } = {}) {
@@ -562,11 +574,41 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   assert.ok((await coins(page)).every(c => c === "coin-grey"));
   assert.ok(await page.locator(".chest:not(.open)").count() >= 3, "closed chests");
   assert.equal(await page.locator(".chest.open").count(), 0);
+  // coins and chests can be reached by keyboard and named
+  assert.equal(await page.locator(".coin[role=button][tabindex='0'][aria-label$='ikke samlet ennå']").count(), (await coins(page)).length);
+  assert.ok(await page.locator(".chest[role=button][tabindex='0'][aria-label^='Skatt: ']").count() >= 3);
+  // an unexplored coin stands out from the haze around it (real pixels from a screenshot)
+  const [cx, cy] = await page.evaluate(() => {   // a grey coin well inside the map, with room for the haze sample beside it
+    const m = document.getElementById("map").getBoundingClientRect();
+    return [...document.querySelectorAll(".coin.coin-grey")].map(e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })
+      .find(([x, y]) => x > m.left + 20 && x < m.right - 70 && y > m.top + 20 && y < m.bottom - 20);
+  });
+  await page.locator(".chest").evaluateAll(l => l.forEach(e => { e.style.visibility = "hidden"; }));   // a chest may stand over the coin
+  const coinPx = await pixelAt(page, cx, cy), hazePx = await pixelAt(page, cx + 45, cy);
+  await page.locator(".chest").evaluateAll(l => l.forEach(e => { e.style.visibility = ""; }));
+  assert.ok(colourDist(coinPx, hazePx) > 60, `coin ${coinPx} vs haze ${hazePx}`);
+  // the player's blue dot, and the locate button brings the map back to it
+  assert.equal(await page.locator(".medot").count(), 1);
+  await page.getByRole("button", { name: "Vis min posisjon" }).click(); await settle(page);
+  const [mx, my] = await centreOf(page.locator(".medot")), box = await page.locator("#map").boundingBox();
+  assert.ok(Math.abs(mx - (box.x + box.width / 2)) < 3 && Math.abs(my - (box.y + box.height / 2)) < 3, `dot at ${mx},${my}`);
+  await look(page, 60.399, 5.332, 15);
   // idle: no animation frames once the map stands still, and the chests stop bouncing after a few hops
   await page.waitForTimeout(3600);
   const rafs0 = await page.evaluate(() => window.__rafs); await page.waitForTimeout(1500);
   assert.equal(await page.evaluate(() => window.__rafs) - rafs0, 0, "requestAnimationFrame while idle");
   assert.equal(await page.evaluate(() => document.getAnimations().filter(a => a.playState === "running").length), 0, "CSS animations while idle");
+  // the chests hop when the player moves the map, not when the page does, and at most once a minute
+  assert.equal(await page.locator(".bounce-a, .bounce-b").count(), 0, "no hop without the player");
+  const drag = async () => { await page.mouse.move(195, 400); await page.mouse.down(); await page.mouse.move(185, 380, { steps: 4 }); await page.mouse.up(); await settle(page); };
+  await drag();
+  assert.equal(await page.locator(".bounce-a, .bounce-b").count(), 1, "hop after the player's move");
+  assert.ok(await page.evaluate(() => document.getAnimations().length) >= 3);
+  await page.waitForTimeout(3700);
+  assert.equal(await page.locator(".bounce-a, .bounce-b").count(), 0, "and then still");
+  await drag();
+  assert.equal(await page.locator(".bounce-a, .bounce-b").count(), 0, "not again within a minute");
+  await look(page, 60.399, 5.332, 15);
   await gshot(page, "fresh");
 
   // two rides: Stopp 0 → 2 (a corridor along the road), then reload
@@ -604,6 +646,7 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   await page.locator(".rbus .b", { hasText: "27" }).waitFor();
   assert.equal(await page.locator(".rbus .you").count(), 1);
   assert.equal(await page.locator(".medot").count(), 0, "the player sits on the bus");
+  assert.equal(await page.locator(".bounce-a, .bounce-b").count(), 0, "no hopping while the map follows the bus");
   await page.locator(".rstop.next").waitFor();
   await page.getByText("Neste stopp: Stopp 4").waitFor();
   await settle(page);
@@ -615,6 +658,25 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   await page.mouse.move(195, 300); await page.mouse.down(); await page.mouse.move(120, 220, { steps: 5 }); await page.mouse.up();
   await page.getByRole("button", { name: "Følg bussen" }).click();
   assert.equal(await page.getByRole("button", { name: "Følg bussen" }).isVisible(), false);
+  // the locate button looks at the player instead of the bus (stops following)
+  await page.getByRole("button", { name: "Vis min posisjon" }).click();
+  await page.getByRole("button", { name: "Følg bussen" }).waitFor();
+  await page.getByRole("button", { name: "Følg bussen" }).click();
+  // zen: the whole page goes black, the map does no work, holding 2 s brings it back with the recap
+  await page.getByRole("button", { name: "Zen-modus" }).click();
+  await page.getByText("27 mot Stopp 4 · zen · +25 %").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.classList.contains("zen")), true);
+  const draws = await page.evaluate(() => window.__jakt.view().fogStats.draws);
+  busLat += 0.0005; await context.setGeolocation({ latitude: busLat, longitude: 5.3301 }); await page.evaluate(() => window.__jakt.poll());
+  assert.equal(await page.evaluate(() => window.__jakt.view().fogStats.draws), draws, "no fog drawing behind the zen screen");
+  await page.mouse.move(200, 300); await page.mouse.down(); await page.waitForTimeout(2200); await page.mouse.up();
+  await page.getByText("Mens du var i zen:").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.classList.contains("zen")), false);
+  // after the ride the blue dot is back
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  assert.equal(await page.locator(".medot").count(), 1, "the player's blue dot is back after the ride");
+  assert.equal(await page.locator(".rbus").count(), 0);
 }, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }, { needsGl: true });
 
 t("game map: when its style does not load, the plain map takes over and the game goes on", async env => {
@@ -636,7 +698,11 @@ const srv = await serve(ROOT), browser = await chromium.launch();
 let failed = 0;
 const only = process.env.E2E_ONLY;   // run only the tests whose name contains this text
 for (const { name, fn, contextOptions, needsGl } of tests.filter(x => !only || x.name.includes(only))) {
-  if (needsGl && !MAPLIBRE_DIR) { console.log("SKIP -", name, "\n  maplibre-gl is not installed: run npm install (or set MAPLIBRE_DIR to its dist folder)"); continue; }
+  if (needsGl && !MAPLIBRE_DIR) {   // a skip on a laptop, a failure in CI
+    console.log(process.env.CI ? "FAIL -" : "SKIP -", name, "\n  maplibre-gl is not installed: run npm install (or set MAPLIBRE_DIR to its dist folder)");
+    if (process.env.CI) failed++;
+    continue;
+  }
   const context = await browser.newContext(contextOptions), page = await context.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   try { await fn({ page, context, url: srv.url, errors }); assert.deepEqual(errors, []); console.log("ok -", name); }

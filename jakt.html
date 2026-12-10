@@ -12,7 +12,6 @@
 <meta name="apple-mobile-web-app-title" content="Bussjakt">
 <link rel="apple-touch-icon" href="jakt/icon-180.png">
 <title>Bussjakt</title>
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap">
 <style>
 :root { --bg: #f3f5f4; --panel: #fff; --fg: #17211d; --muted: #5d6b65; --line: #d9e0dc; --accent: #1f7a4d; --warn: #b45309; --gold: #c08a1a;
@@ -29,6 +28,7 @@ header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 .xpbar i.ghost { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 #mapwrap { position: relative; min-height: 0; overflow: hidden; }
 #map { position: absolute; inset: 0; background: var(--bg); }
+#map > .mapbox { position: absolute; inset: 0; }   /* over maplibregl-map / leaflet-container, whose CSS loads later */
 .mapctl { position: absolute; z-index: 1000; left: max(10px, env(safe-area-inset-left, 0px)); top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .mapbtn { width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 1px 4px rgba(0,0,0,.2); cursor: pointer; padding: 0; }
@@ -116,6 +116,14 @@ html.zen .rstop.next { animation: none; }   /* nothing moves behind the black ze
 .gltip { position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); white-space: nowrap; background: var(--panel); color: var(--fg);
   padding: 3px 8px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
 .chest { width: 30px; height: 28px; cursor: pointer; }
+/* Coins (stops): grey until the card is yours, then gold with a rim by rarity; 24 px to tap */
+.coin { width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; cursor: pointer; border: 2.5px solid #2f3633;
+  background: radial-gradient(circle at 38% 34%, #c9cfcc, #8a938f 70%); box-shadow: inset 0 0 0 2px rgba(255,255,255,.35), 0 1px 3px rgba(0,0,0,.45); }
+.coin.coin-common, .coin.coin-uncommon, .coin.coin-rare { background: radial-gradient(circle at 38% 34%, #fff3b0, #e9ad12 70%); border-color: #a9740a; }
+.coin.coin-uncommon { border-color: #1f9d55; border-width: 3px; }
+.coin.coin-rare { border-color: #8b3fe0; border-width: 3.5px; }
+.coin.coin-rare::after { content: "★"; display: grid; place-items: center; height: 100%; font: 700 11px/1 var(--body); color: #8b3fe0; }
+.coin:focus-visible, .chest:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
 .chest .ch-b { display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
 .chest svg { display: block; width: 100%; height: 100%; }
 .chest.open { opacity: .55; }
@@ -150,8 +158,6 @@ html.zen .chest .ch-b, html.away .chest .ch-b, html.away .rstop.next { animation
 <section class="panel" id="panel" aria-live="polite"></section>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div id="zen" hidden><div class="z1" id="zenLine"></div><div class="z2">Hold fingeren på skjermen i 2 sekunder for å gå ut</div></div>
-<!-- The game map; if it does not load, ui.js falls back to Leaflet (fetched only then) -->
-<script defer src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script type="module" src="jakt/ui.js"></script>
 </body>
 </html>
