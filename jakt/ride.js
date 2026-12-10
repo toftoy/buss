@@ -93,20 +93,29 @@ export function atTerminus(bus, patterns) {
 
 export const segmentKey = (line, a, b) => `${line}:${[a, b].sort().join("~")}`;
 
-// Stops and segments the bus passed while the ride was confirmed, on the best-fitting pattern
-export function summarize(ride, patterns) {
-  const base = { id: ride.id, line: ride.line, vehicleId: ride.vehicleId, dest: ride.dest, startedAt: ride.startedAt, endedAt: ride.endedAt,
-    tunnelPassages: ride.tunnelPassages, allZen: ride.samples.length > 0 && ride.samples.every(s => s.zen),
-    path: ride.samples.map(s => ({ lat: s.lat, lon: s.lon, zen: s.zen })), stops: [], segments: [] };
-  if (ride.samples.length < 2) return base;
+// The pattern the samples fit best: { p, pr: projections of the samples, mean: mean metres off },
+// or null (no samples, no usable route data, or off every pattern by more than 150 m on average)
+// `proj` lets the live score reuse projections of samples it has seen before (same result).
+export function fitPattern(samples, patterns, proj = (s, p) => project(s, p.xy, p.cum, p.origin)) {
+  if (samples.length < 2) return null;
   let best = null;
   for (const p of patterns) {
     if (!p.quays?.length || !(p.xy?.length >= 2)) continue;   // broken route data
-    const pr = ride.samples.map(s => project(s, p.xy, p.cum, p.origin));
+    const pr = samples.map(s => proj(s, p));
     const mean = pr.reduce((a, x) => a + x.dist, 0) / pr.length;
     if (!best || mean < best.mean) best = { p, pr, mean };
   }
-  if (!best || best.mean > 150) return base;
+  return best && best.mean <= 150 ? best : null;
+}
+
+// Stops and segments the bus passed while the ride was confirmed, on the best-fitting pattern.
+// `fit` can be passed in when the caller already has it (the live score reuses it for the map).
+export function summarize(ride, patterns, fit = fitPattern(ride.samples, patterns)) {
+  const base = { id: ride.id, line: ride.line, vehicleId: ride.vehicleId, dest: ride.dest, startedAt: ride.startedAt, endedAt: ride.endedAt,
+    tunnelPassages: ride.tunnelPassages, allZen: ride.samples.length > 0 && ride.samples.every(s => s.zen),
+    path: ride.samples.map(s => ({ lat: s.lat, lon: s.lon, zen: s.zen })), stops: [], segments: [] };
+  const best = ride.samples.length < 2 ? null : fit;
+  if (!best) return base;
   const ds = best.pr.map(x => x.d), forward = ds.at(-1) >= ds[0];
   const lo = Math.min(...ds) - 30, hi = Math.max(...ds) + 30;
   let stops = best.p.quays.filter(q => q.d >= lo && q.d <= hi);

@@ -729,29 +729,68 @@ function directionOn(route, v, pr) {
   return 1;
 }
 const routeLayers = new Map();
+// Routes load in two steps so a new line shows quickly: the small query (stops and shape, ~10 kB)
+// draws it at once, then the query with trips per variant (~10× larger) refines which variant is
+// the regular one. The refined result is kept in localStorage for a few days, trip lists reduced
+// to counts, so lines you have used before appear instantly.
+const ROUTE_CACHE_MS = 3 * 24 * 3600 * 1000;
+const routeKey = code => `bb.route.${CODESPACE}.${code}`;
+function cachedLine(code) {
+  const c = store.get(routeKey(code), null);
+  if (!c || Date.now() - c.t > ROUTE_CACHE_MS || !c.line) return null;
+  for (const p of c.line.journeyPatterns || []) if (typeof p.sj === "number") { p.serviceJourneys = new Array(p.sj); delete p.sj; }
+  return c.line;
+}
+function cacheLine(code, line) {
+  const slim = { ...line, journeyPatterns: (line.journeyPatterns || []).map(({ serviceJourneys, ...p }) =>
+    Array.isArray(serviceJourneys) ? { ...p, sj: serviceJourneys.length } : p) };
+  store.set(routeKey(code), { t: Date.now(), line: slim });
+}
+async function fetchLine(id, query) {
+  const res = await fetch(JOURNEY_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
+    body: JSON.stringify({ query, variables: { id } })
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
 async function loadRoute(code) {
   if (routes.has(code)) return;
+  const hit = cachedLine(code);
+  if (hit) { routes.set(code, buildRoute(code, hit)); render(); return; }
   routes.set(code, { loading: true });
   const sample = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef);
   const id = sample?.line.lineRef || `${CODESPACE}:Line:${code}`;
-  const usedQuery = lineQuery;
+  let refined = false;
+  const quick = fetchLine(id, LINE_QUERY_BASIC).then(json => {
+    if (refined || !json.data?.line) return;
+    routes.set(code, buildRoute(code, json.data.line)); render();
+  }).catch(() => {});
   try {
-    const res = await fetch(JOURNEY_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
-      body: JSON.stringify({ query: usedQuery, variables: { id } })
-    });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const json = await res.json();
-    if (json.errors?.length && !json.data?.line && usedQuery !== LINE_QUERY_BASIC) {   // trip counts refused: do without
-      lineQuery = LINE_QUERY_BASIC; routes.delete(code); return loadRoute(code);
+    if (lineQuery === LINE_QUERY_BASIC) { await quick; if (!routes.get(code)?.loading) return; throw new Error("ingen data"); }
+    const json = await fetchLine(id, lineQuery);
+    if (json.errors?.length && !json.data?.line) {        // trip counts refused: the quick result is all we get
+      lineQuery = LINE_QUERY_BASIC; await quick;
+      if (!routes.get(code)?.loading) return;
+      throw new Error(json.errors[0].message);
     }
-    if (json.errors?.length && !json.data?.line) throw new Error(json.errors[0].message);
+    refined = true;
     routes.set(code, buildRoute(code, json.data?.line));
+    if (json.data?.line) cacheLine(code, json.data.line);
   } catch (e) {
-    routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).` });
+    await quick;
+    if (routes.get(code)?.loading) routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).` });
   }
   render();
+}
+// Start fetching while the user is still typing a line number
+let prefetchTimer = null;
+function prefetchLine(raw) {
+  clearTimeout(prefetchTimer);
+  const code = String(raw || "").trim().toUpperCase();
+  if (!/^[0-9A-ZÆØÅ]{1,6}$/.test(code) || routes.has(code)) return;
+  prefetchTimer = setTimeout(() => loadRoute(code), 400);
 }
 
 // ---------- Map ----------
@@ -1994,7 +2033,7 @@ function addLine(raw) {
   active.add(code);
   const running = [...vehicles.values()].some(v => v.line?.publicCode === code);
   hint.textContent = running ? "" : `Linje ${code} har ingen busser ute akkurat nå. Den vises når den kjører.`;
-  saveLines(); render(); poll();
+  saveLines(); loadRoute(code); render();     // all buses in the region are already loaded
 }
 function removeLine(code) {
   myLines = myLines.filter(l => l.code !== code);
@@ -2175,6 +2214,7 @@ if (!IS_SKY) {
   document.getElementById("game").setAttribute("aria-label", `${REGION.city} som spillby med busser`);
   document.getElementById("map3d").setAttribute("aria-label", `3D-kart over ${REGION.city} med busser`);
 }
+document.getElementById("addLine").addEventListener("input", e => prefetchLine(e.target.value));
 document.getElementById("addForm").onsubmit = e => { e.preventDefault(); const i = document.getElementById("addLine"); addLine(i.value); i.value = ""; };
 document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); document.getElementById("addHint").textContent = ""; saveLines(); render(); };
 // Grey buses on the map get an "add this line" button in their popup
@@ -2551,6 +2591,7 @@ function openShared() {
 
 loadTunnels();
 setView(view);
+for (const code of lineCodes()) if (active.has(code)) loadRoute(code);   // from cache, or in parallel with the first poll
 poll().then(() => { lastAlertCodes = lineCodes().join(); loadSituations(); loadTimetables(); });
 setInterval(poll, POLL_MS);
 setInterval(() => { if (!document.hidden) loadSituations(); }, SITUATIONS_MS);

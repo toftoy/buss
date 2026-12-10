@@ -14,7 +14,7 @@ const { chromium } = playwright;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 const tests = [];
-const t = (name, fn) => tests.push({ name, fn });
+const t = (name, fn, contextOptions = {}) => tests.push({ name, fn, contextOptions });
 
 t("store: state, rides, active ride, cache", async ({ page, url }) => {
   await page.goto(url + "jakt/test/store.page.html");
@@ -64,14 +64,17 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   await page.getByText("På bussen ✓").waitFor();
   await page.getByRole("button", { name: "Zen-modus" }).click();
   await page.getByText("27 mot Stopp 4 · zen · +25 %").waitFor();
+  // the whole page and the browser bars (theme-color) go black in zen mode
+  assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [true, ["#000000", "#000000"]]);
   for (let i = 0; i < 24; i++) { lat += 0.0005; await context.setGeolocation({ latitude: lat, longitude: 5.3301 }); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
   // a short tap does nothing, a 2 s hold leaves zen mode
   await page.mouse.click(200, 300);
   assert.ok(await page.getByText("· zen ·").isVisible());
   await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
   await page.getByText("Mens du var i zen:").waitFor();
-  // spec: «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +25 %»
-  await page.getByText(/^Mens du var i zen: \d+ strekning(er)?, \d+ nye kort, \d+ skatt(er)?, \+25 %$/).waitFor();
+  assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [false, ["#ffffff", "#171e1b"]]);
+  // spec: «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +48 poeng med +25 %»
+  await page.getByText(/^Mens du var i zen: \d+ strekning(er)?, \d+ (nytt|nye) kort, \d+ skatt(er)?, \+\d+ poeng med \+25 %$/).waitFor();
   await page.getByRole("button", { name: "Gå av" }).click();
   await page.getByText("Turen er ferdig").waitFor();
   // privacy (R7): the GPS track is never stored
@@ -376,13 +379,120 @@ t("page: no storage shows a message instead of a blank page", async ({ page, con
   await page.getByText("Spillet får ikke lagret").waitFor();
 });
 
+// Live score during the ride. HUD_SHOTS=<dir> also saves screenshots (390×844 @2x) of each state.
+const SHOTS = process.env.HUD_SHOTS;
+const shot = (page, name) => SHOTS ? page.screenshot({ path: `${SHOTS}/hud-${name}.png`, animations: "disabled" }) : null;
+t("page: live score during the ride — pending progress, counter, toasts, ghost XP, bus on the map, follow, zen recap", async env => {
+  const { page, context, url } = env, pos = { lat: 60.3905 };
+  await setupPage(env, { busLat: () => pos.lat });
+  await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301 });
+  await page.clock.install();
+  await page.goto(url + "jakt.html?poll=10000");
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("27 mot Stopp 4").click();
+  await page.getByText("Bekrefter at du er på bussen").waitFor();
+  await rideAlong(env, pos, 2);
+  await page.getByText(/^Bekrefter … \d+\/150 m · \d+\/30 s sammen med bussen$/).waitFor();
+  assert.equal(await page.locator("#livePoints").count(), 0, "no points before confirmation");
+  assert.ok(await page.locator(".rbus .b", { hasText: "27" }).count() === 1, "bus badge with the line number");
+  await shot(page, "pending");
+  assert.equal(await page.locator(".confirm").getAttribute("aria-live"), "off");
+  const meter = page.getByRole("progressbar", { name: "Bekreftet" });
+  assert.ok(Number(await meter.getAttribute("aria-valuenow")) > 0 && (await meter.getAttribute("aria-valuemax")) === "100");
+  await rideAlong(env, pos, 2);
+  await page.getByText("På bussen ✓").waitFor();
+  assert.equal(await page.locator(".rbus .you").count(), 1, "the player sits on the bus");
+  // from here on, polls ask only for bus positions: no route or stop requests (landmarks are
+  // prefetched per grid cell on GPS fixes, as before the live score, so Overpass is not counted here)
+  const other = []; page.on("request", r => { if (/journey-planner/.test(r.url())) other.push(r.url()); });
+  await page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+  const points = async () => Number((await page.textContent("#livePoints")).replace("+", ""));
+  const p0 = await points();
+  await rideAlong(env, pos, 4);                            // passes Stopp 1
+  await page.locator(".toast", { hasText: "Stopp 1" }).waitFor();
+  assert.ok(await page.locator("#toasts .toast").count() >= 1);
+  await shot(page, "toast");
+  const p1 = await points();
+  assert.ok(p1 > p0, `counter grows: ${p0} → ${p1}`);
+  assert.equal(p1, await page.evaluate(() => window.__jakt.live().points));
+  await page.getByText("Neste stopp: Stopp 2").waitFor();
+  assert.ok(await page.locator(".route-ridden").count() >= 1, "ridden part drawn");
+  assert.ok(await page.locator(".rstop.passed").count() >= 1 && await page.locator(".rstop.next").count() === 1, "passed and next stop");
+  const [stored, ghost] = await page.evaluate(() => [document.getElementById("xp").style.width, document.getElementById("xpGhost").style.width].map(parseFloat));
+  assert.ok(ghost > stored, `ghost XP ${ghost}% over stored ${stored}%`);
+  await page.clock.runFor(5000);                           // toasts fade after 4.5 s
+  assert.equal(await page.locator("#toasts .toast").count(), 0);
+  await shot(page, "live");
+  if (SHOTS) { await page.emulateMedia({ colorScheme: "dark" }); await shot(page, "live-dark"); await page.emulateMedia({ colorScheme: "light" }); }
+  // dragging the map stops following the bus; «Følg bussen» resumes
+  await page.mouse.move(195, 300); await page.mouse.down(); await page.mouse.move(120, 220, { steps: 5 }); await page.mouse.up();
+  await page.getByRole("button", { name: "Følg bussen" }).click();
+  assert.equal(await page.getByRole("button", { name: "Følg bussen" }).isVisible(), false);
+  // the bus is followed again after the next poll, and that zoom-out/pan by the page is not "the player"
+  await rideAlong(env, pos, 1);
+  assert.equal(await page.getByRole("button", { name: "Følg bussen" }).isVisible(), false, "the page's own moves keep following");
+  // a zoom by the player (wheel) stops following, and so does the locate button
+  await page.mouse.move(195, 300); await page.mouse.wheel(0, -300); await page.clock.runFor(500);
+  await page.getByRole("button", { name: "Følg bussen" }).waitFor();
+  await page.getByRole("button", { name: "Følg bussen" }).click();
+  await page.getByRole("button", { name: "Vis min posisjon" }).click();
+  await page.getByRole("button", { name: "Følg bussen" }).waitFor();
+  await page.getByRole("button", { name: "Følg bussen" }).click();
+  // the confirmation meter is gone; the pending block was not a live region
+  assert.equal(await page.locator("[role=progressbar]").count(), 0);
+  // zen: no toasts while the screen is black; the recap on return has the same numbers as the end
+  await page.getByRole("button", { name: "Zen-modus" }).click();
+  await rideAlong(env, pos, 10);                           // passes Stopp 2
+  assert.equal(await page.locator("#toasts .toast").count(), 0, "no toasts in zen");
+  await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
+  const note = await page.getByText(/^Mens du var i zen: .*poeng med \+25 %$/).textContent();
+  const m = note.match(/(\d+) strekning(?:er)?, (\d+) (?:nytt|nye) kort, (\d+) skatt(?:er)?, \+(\d+) poeng med \+25 %$/);
+  assert.ok(m && Number(m[1]) >= 1 && Number(m[4]) > 0, note);
+  assert.equal(await page.locator("#toasts .toast").count(), 0, "held-back toasts are not replayed");
+  await shot(page, "zen-return");
+  assert.deepEqual(other, [], "no extra requests per poll " + other.join(" "));
+  // the end scores exactly what the counter said
+  const before = await page.evaluate(() => window.__jakt.live().points), xp0 = (await page.evaluate(() => window.__jakt.state())).xp;
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText(`Turen er ferdig · +${before} poeng`).waitFor();
+  const st = await page.evaluate(() => window.__jakt.state());
+  assert.equal(st.xp - xp0, before);
+  const zenPts = (await page.evaluate(() => [...document.querySelectorAll(".events li")].filter(li => li.textContent.includes("· zen")).map(li => Number(li.querySelector("b")?.textContent.replace("+", "") || 0))))
+    .reduce((a, b) => a + b, 0);
+  assert.equal(zenPts, Number(m[4]), "zen recap points = zen points at the end");
+  assert.equal(await page.locator(".rbus").count(), 0, "bus badge gone after the ride");
+  assert.equal(await page.locator("path.leaflet-interactive[fill='#2563eb']").count(), 1, "the player's blue dot is back after the ride");
+}, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+
+t("page: reloading mid-ride does not toast again what was already earned", async env => {
+  const { page } = env, pos = { lat: 60.3905 };
+  await checkInAndConfirm(env, pos);
+  await rideAlong(env, pos, 4);                            // passes Stopp 1: toasted once
+  await page.locator(".toast", { hasText: "Stopp 1" }).waitFor();
+  await page.clock.runFor(5000);
+  const shown = [];
+  await page.exposeFunction("__toastSeen", t => shown.push(t));
+  const watch = () => page.evaluate(() => new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => window.__toastSeen(n.textContent))))
+    .observe(document.getElementById("toasts"), { childList: true }));
+  await page.reload();
+  await page.getByText("På bussen ✓").waitFor();
+  shown.push(...await page.$$eval("#toasts .toast", l => l.map(n => n.textContent)));   // toasts made while the page came back
+  await watch();
+  await page.evaluate(() => window.__jakt.poll());
+  await rideAlong(env, pos, 10);                           // passes Stopp 2 (its toast is gone again 4.5 s later)
+  assert.ok(shown.every(t => !t.includes("Stopp 1")), JSON.stringify(shown));
+  assert.equal(shown.filter(t => t.includes("Stopp 2") && t.includes("Nytt kort")).length, 1, JSON.stringify(shown));
+  assert.ok(await page.evaluate(() => window.__jakt.live().points) > 0);
+});
+
 const srv = await serve(ROOT), browser = await chromium.launch();
 let failed = 0;
-for (const { name, fn } of tests) {
-  const context = await browser.newContext(), page = await context.newPage();
+const only = process.env.E2E_ONLY;   // run only the tests whose name contains this text
+for (const { name, fn, contextOptions } of tests.filter(x => !only || x.name.includes(only))) {
+  const context = await browser.newContext(contextOptions), page = await context.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   try { await fn({ page, context, url: srv.url, errors }); assert.deepEqual(errors, []); console.log("ok -", name); }
-  catch (e) { failed++; console.log("FAIL -", name, "\n ", e.message); }
+  catch (e) { failed++; console.log("FAIL -", name, "\n ", e.message.slice(0, 600), "\n errors:", errors); }
   await context.close();
 }
 await browser.close(); srv.close();

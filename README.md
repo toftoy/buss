@@ -150,8 +150,13 @@ Rides earn stop and landmark cards, daily treasures (the same 15 for everyone, s
 stretches you "take" (strength = rides in the last 14 days), badges and levels. Zen mode (black
 screen, hold 2 s to leave) gives +25 %. Everything is stored on the phone (IndexedDB); the GPS
 track is never stored or sent. Design: `docs/superpowers/specs/2026-12-09-busspill-design.md`.
+During the ride the panel shows a live score: each poll does a dry run of the final scoring on what
+has been recorded so far (in memory only), with toasts for stops, cards, treasures and new
+stretches, a ghost segment on the XP bar, and the bus as a line badge on the map with the ridden
+route, the stops passed and the next stop (the map follows the bus until you drag it).
 
-Code: `jakt/geo.js`, `jakt/data.js`, `jakt/ride.js`, `jakt/game.js`, `jakt/store.js`, `jakt/ui.js`.
-Tests: `npm install`, then `npm test` (unit) and `npm run e2e` (browser, mocked data, fake GPS).
+Code: `jakt/geo.js`, `jakt/data.js`, `jakt/ride.js`, `jakt/game.js`, `jakt/live.js`, `jakt/store.js`, `jakt/ui.js`.
+Tests: `npm install`, then `npm test` (unit) and `npm run e2e` (browser, mocked data, fake GPS;
+`E2E_ONLY=<text>` runs only matching tests, `HUD_SHOTS=<dir>` saves screenshots of the ride HUD).
 On iPhone the page must stay open with the screen on during a ride (web pages get no GPS in the
 background).
