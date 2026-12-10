@@ -66,7 +66,7 @@
   let targets = [];
   const shown = new Map();          // key -> { lon, lat, b, mv, phase, spin, roll, door (0 shut .. 1 open) }
   const DOOR_MS = 400;
-  const DOORS_ZOOM = 15;            // below this the buses are drawn enlarged, as markers: no doors
+  const DOORS_ZOOM = 15;            // around this (± 0.5) the doors fade in; below, the buses are drawn enlarged, as markers
   let fleet = null;                 // three.js buses, once three and the model have loaded; null = block buses
   let useBlocks = false;            // true when three.js or the model failed: draw block buses instead
 
@@ -118,6 +118,16 @@
   //    Each sample point of the weather is passed in with its screen position; the density and the
   //    snow share at a particle are interpolated from them by inverse distance (as Weather.idw),
   //    so rain in one part of the view and dry elsewhere shows.
+  //  - Cloud shadows and showers, in the same canvas and context as the particles (makeDrops): a
+  //    full-screen pass at half CSS resolution (it is all soft) into a render target. Each pixel's
+  //    ray is intersected with the ground and with the slab between the ground and the cloud base,
+  //    in metres around a fixed origin (wx.origin), so it stays anchored to the map while it is
+  //    panned, rotated or tilted: on the ground dark blobs of value noise cut by the cloud cover;
+  //    in the slab (ray marched) grey rain shafts where it precipitates, slanted with the wind, and
+  //    a darker cloud underside on top. Cover and shower strength come from the sample points
+  //    (inverse distance, power 3); the noise drifts with the wind. Ray marched only when the view
+  //    moved (at most CLOUD_MOVE_FPS) or on the slow drift timer, which stops when idle.
+  const CLOUD_BASE = 1300;          // m
   const WX_MAX = 3000;
   const WX_PERIOD = 100;         // s: the particle animation repeats exactly after this
   function makeWeatherGl(THREE, scene) {
@@ -142,13 +152,18 @@
       }
     };
   }
-  function makeDrops(THREE) {
+  function makeDrops(THREE, onRestore) {
     const canvas = document.createElement("canvas");
     canvas.className = "v3drops"; canvas.setAttribute("aria-hidden", "true");
     host.insertBefore(canvas, labelHost);
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: "low-power" });
-    renderer.setClearColor(0x000000, 0);
+    renderer.setClearColor(0x000000, 0); renderer.autoClear = false;
     const scene = new THREE.Scene(), camera = new THREE.Camera();
+    // A lost context (GPU reset, too many contexts): draw nothing until it is restored, then let the
+    // owner redraw (three.js re-creates its GL state; the cloud target is made again on first use)
+    let lost = false;
+    canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); lost = true; dirty = false; }, false);
+    canvas.addEventListener("webglcontextrestored", () => { lost = false; cw = ch = pr = 0; drawn = -1; rt = null; hasClouds = false; onRestore?.(); }, false);   // (the target's GL objects went with the old context)
     // particles: position = (x, y seed, depth 0.35..1), aSeed = (visibility threshold, rain/snow choice)
     const pos = new Float32Array(WX_MAX * 3), seed = new Float32Array(WX_MAX * 2);
     for (let i = 0; i < WX_MAX; i++) {
@@ -208,46 +223,21 @@
         }` }));
     drops.frustumCulled = false; scene.add(drops);
     let drawn = -1, cw = 0, ch = 0, pr = 0, dirty = false;
-    return {
-      // w = wxFrame. Draws, or clears the canvas once when there is nothing to show.
-      draw(w) {
-        if (!(w.count > 0 && w.n > 0)) { if (dirty) { renderer.clear(); dirty = false; } return; }
-        if (w.cw !== cw || w.ch !== ch || w.pr !== pr) { cw = w.cw; ch = w.ch; pr = w.pr; renderer.setPixelRatio(pr); renderer.setSize(cw, ch, false); }
-        if (w.count !== drawn) { geo.setDrawRange(0, w.count); drawn = w.count; }
-        pU.uTime.value = w.time; pU.uRes.value.set(w.cw, w.ch); pU.uPR.value = w.pr; pU.uN.value = w.n;
-        pU.uSlant.value.set(w.slant[0], w.slant[1]); pU.uAlpha.value = w.alpha;
-        pU.uRain.value.set(w.rain[0], w.rain[1], w.rain[2]);
-        for (let i = 0; i < w.n; i++) pU.uP.value[i].set(w.pts[i * 4], w.pts[i * 4 + 1], w.pts[i * 4 + 2], w.pts[i * 4 + 3]);
-        renderer.render(scene, camera); dirty = true;
-      },
-      clear() { if (dirty) { renderer.clear(); dirty = false; } }
-    };
-  }
 
-  // Cloud shadows and showers: a full-screen pass on a canvas of its own (under the particles), at
-  // half CSS resolution (it is all soft). Each pixel's ray is intersected with the ground and with
-  // the slab between the ground and the cloud base, in metres around a fixed origin (wx.origin), so
-  // everything stays anchored to the map while it is panned, rotated or tilted:
-  //  - on the ground: dark blobs from 2-octave value noise, cut by the cloud cover there;
-  //  - in the slab (ray marched): grey rain shafts where it is precipitating, slanted with the wind,
-  //    and a darker band of cloud underside on top of them.
-  // Cover and shower strength come from the sample points (inverse distance, power 3, as the
-  // particles); the noise drifts with the wind. Drawn with every map frame and, while drifting, a
-  // few times a second (cloudLoop) - never more than that, and the map itself is not redrawn.
-  const CLOUD_BASE = 1300;          // m
-  function makeClouds(THREE) {
-    const canvas = document.createElement("canvas");
-    canvas.className = "v3drops v3clouds"; canvas.setAttribute("aria-hidden", "true");
-    host.insertBefore(canvas, host.querySelector(".v3drops") || labelHost);
-    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, premultipliedAlpha: true, powerPreference: "low-power" });
-    renderer.setClearColor(0x000000, 0);
-    const scene = new THREE.Scene(), camera = new THREE.Camera();
-    const U = { uInv: { value: new THREE.Matrix4() }, uRes: { value: new THREE.Vector2(1, 1) }, uS: { value: Array.from({ length: 5 }, () => new THREE.Vector4()) },
-      uN: { value: 0 }, uDrift: { value: new THREE.Vector2() }, uSlant: { value: new THREE.Vector2() }, uH: { value: CLOUD_BASE },
-      uShadeA: { value: 0.3 }, uShaftA: { value: 1 }, uNear: { value: 1000 }, uShaft: { value: new THREE.Vector3() }, uCloud: { value: new THREE.Vector3() } };
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: U, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
-      vertexShader: "void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }",
-      fragmentShader: `precision highp float;
+    // Cloud shadows and showers (see CLOUD_BASE): ray marched into a half-resolution target only when
+    // the view or the weather changed (clouds()), and composited under the particles with every
+    // draw() - a single textured quad. Made on first use.
+    let rt = null, cloudScene = null, compScene = null, U = null, hasClouds = false;
+    const P = new THREE.Matrix4(), Tm = new THREE.Matrix4(), va = new THREE.Vector4(), vb = new THREE.Vector4();
+    function cloudSetup() {
+      U = { uInv: { value: new THREE.Matrix4() }, uRes: { value: new THREE.Vector2(1, 1) }, uS: { value: Array.from({ length: 5 }, () => new THREE.Vector4()) },
+        uN: { value: 0 }, uDrift: { value: new THREE.Vector2() }, uSlant: { value: new THREE.Vector2() }, uH: { value: CLOUD_BASE },
+        uShadeA: { value: 0.3 }, uShaftA: { value: 1 }, uNear: { value: 1000 }, uShaft: { value: new THREE.Vector3() }, uCloud: { value: new THREE.Vector3() } };
+      const quad = new THREE.PlaneGeometry(2, 2);
+      cloudScene = new THREE.Scene(); compScene = new THREE.Scene();
+      const march = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: U, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+        vertexShader: "void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }",
+        fragmentShader: `precision highp float;
         uniform mat4 uInv; uniform vec2 uRes, uDrift, uSlant; uniform vec4 uS[5]; uniform int uN;
         uniform float uH, uShadeA, uShaftA, uNear; uniform vec3 uShaft, uCloud;
         float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -311,13 +301,23 @@
           // premultiplied: the volume in front, the shadow (black) behind it
           gl_FragColor = vec4(col, 1.0 - T * (1.0 - shade));
         }` }));
-    quad.frustumCulled = false; scene.add(quad);
-    const P = new THREE.Matrix4(), Tm = new THREE.Matrix4(), va = new THREE.Vector4(), vb = new THREE.Vector4();
-    let cw = 0, ch = 0, pr = 0, dirty = false;
+      const comp = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: { uTex: { value: null } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+        vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+        fragmentShader: "uniform sampler2D uTex; varying vec2 vUv; void main() { gl_FragColor = texture2D(uTex, vUv); }" }));
+      march.frustumCulled = comp.frustumCulled = false;
+      cloudScene.add(march); compScene.add(comp);
+      compScene.userData.mat = comp.material;
+    }
     return {
-      // c = cloudFrame; m = the map's mercator → clip matrix
-      draw(c, m) {
-        if (c.cw !== cw || c.ch !== ch || c.pr !== pr) { cw = c.cw; ch = c.ch; pr = c.pr; renderer.setPixelRatio(pr); renderer.setSize(cw, ch, false); }
+      // c = cloudFrame; m = the map's mercator → clip matrix. Ray marches the clouds into the target.
+      clouds(c, m) {
+        if (lost) return;
+        if (!cloudScene) cloudSetup();
+        const w = Math.max(1, Math.floor(c.cw * c.scale)), h = Math.max(1, Math.floor(c.ch * c.scale));
+        if (!rt) {
+          rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+          compScene.userData.mat.uniforms.uTex.value = rt.texture;
+        } else if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
         // local metres (x east, y north, z up) around the origin → mercator → clip; inverted in doubles
         Tm.set(c.ms, 0, 0, c.ox, 0, -c.ms, 0, c.oy, 0, 0, c.ms, 0, 0, 0, 0, 1);
         U.uInv.value.copy(P.fromArray(m).multiply(Tm).invert());
@@ -325,15 +325,36 @@
         va.set(0, 0, -1, 1).applyMatrix4(P); va.divideScalar(va.w); vb.set(0, 0, 1, 1).applyMatrix4(P); vb.divideScalar(vb.w);
         const t = va.z > 0 && vb.z < 0 ? va.z / (va.z - vb.z) : 1;
         U.uNear.value = Math.max(200, Math.hypot(vb.x - va.x, vb.y - va.y, vb.z - va.z) * t);
-        U.uRes.value.set(Math.round(cw * pr), Math.round(ch * pr));
+        U.uRes.value.set(w, h);                      // exactly the target's size (gl_FragCoord → NDC)
         U.uN.value = c.n;
         for (let i = 0; i < c.n; i++) U.uS.value[i].set(c.pts[i * 4], c.pts[i * 4 + 1], c.pts[i * 4 + 2], c.pts[i * 4 + 3]);
         U.uDrift.value.set(c.drift[0], c.drift[1]); U.uSlant.value.set(c.slant[0], c.slant[1]);
         U.uShadeA.value = c.shadeA; U.uShaftA.value = c.shaftA;
         U.uShaft.value.set(c.shaft[0], c.shaft[1], c.shaft[2]); U.uCloud.value.set(c.cloud[0], c.cloud[1], c.cloud[2]);
-        renderer.render(scene, camera); dirty = true;
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(cloudScene, camera); renderer.setRenderTarget(null);
+        hasClouds = true;
       },
-      clear() { if (dirty) { renderer.clear(); dirty = false; } }
+      noClouds() { hasClouds = false; },
+      get lost() { return lost; },
+      // w = wxFrame. Composites the clouds and draws the particles, or clears the canvas once when
+      // there is nothing to show.
+      draw(w) {
+        if (lost) return;
+        const parts = w.count > 0 && w.n > 0;
+        if (!parts && !hasClouds) { if (dirty) { renderer.clear(); dirty = false; } return; }
+        if (w.cw !== cw || w.ch !== ch || w.pr !== pr) { cw = w.cw; ch = w.ch; pr = w.pr; renderer.setPixelRatio(pr); renderer.setSize(cw, ch, false); }
+        renderer.clear();
+        if (hasClouds) renderer.render(compScene, camera);
+        dirty = true;
+        if (!parts) return;
+        if (w.count !== drawn) { geo.setDrawRange(0, w.count); drawn = w.count; }
+        pU.uTime.value = w.time; pU.uRes.value.set(w.cw, w.ch); pU.uPR.value = w.pr; pU.uN.value = w.n;
+        pU.uSlant.value.set(w.slant[0], w.slant[1]); pU.uAlpha.value = w.alpha;
+        pU.uRain.value.set(w.rain[0], w.rain[1], w.rain[2]);
+        for (let i = 0; i < w.n; i++) pU.uP.value[i].set(w.pts[i * 4], w.pts[i * 4 + 1], w.pts[i * 4 + 2], w.pts[i * 4 + 3]);
+        renderer.render(scene, camera);
+      },
+      clear() { if (dirty && !lost) { renderer.clear(); dirty = false; } }
     };
   }
 
@@ -574,8 +595,8 @@
     };
   }
   const threeReady = import(THREE_URL);
-  let drops = null, clouds = null;  // rain/snow and cloud canvases, once three.js has loaded (also with block buses)
-  threeReady.then(THREE => { drops = makeDrops(THREE); clouds = makeClouds(THREE); kick(); }).catch(() => {});
+  let drops = null;                 // rain/snow and cloud canvas, once three.js has loaded (also with block buses)
+  threeReady.then(THREE => { drops = makeDrops(THREE, () => { cloudStale(); cloudPaint(); }); kick(); }).catch(() => {});
   const fleetReady = Promise.all([threeReady, loadGlb(MODEL_URL)])
     .then(([THREE, parts]) => makeFleet(THREE, parts))
     .catch(e => { console.warn("3D-kart: bruker enkle klosser for bussene, fikk ikke lastet 3D-modellen:", e?.message || e); return null; });
@@ -641,13 +662,14 @@
   const wx = {
     on: store.get("bb.wx3d", true), W: null, fetcher: null, samples: [], centre: null, place: "", seq: 0, timer: 0, tick: 0, lastFetch: 0,
     sun: { elevation: 30, azimuth: 180 }, day: 1, maxDensity: 0, fogA: 0, draws: 0, windTo: null, windSpeed: 0, skyKey: "", lightKey: "",
-    origin: null, cloudy: false, cloudDraws: 0, t0: performance.now()
+    origin: null, cloudy: false, cloudDraws: 0, activeAt: performance.now(),
+    drift: [0, 0], driftAt: 0, vx: 0, vy: 0
   };
   // Filled in place every frame and handed to the bus layer (no allocations per frame)
   const wxFrame = { mul: [1, 1, 1], fog: [0, 0, 0, 0], pts: new Float32Array(20), n: 0, count: 0, time: 0, cw: 1, ch: 1, pr: 1,
     slant: [0, 0], alpha: 1, rain: [0.45, 0.52, 0.62] };
   const cloudFrame = { ox: 0, oy: 0, ms: 1, pts: new Float32Array(20), n: 0, drift: [0, 0], slant: [0, 0], shadeA: 0, shaftA: 0,
-    shaft: [0.5, 0.55, 0.6], cloud: [0.3, 0.33, 0.38], cw: 1, ch: 1, pr: 0.5 };
+    shaft: [0.5, 0.55, 0.6], cloud: [0.3, 0.33, 0.38], cw: 1, ch: 1, scale: 0.5 };
   const lightFrame = { hemi: 2.1, sun: 1.3, dir: [-0.45, 1, -0.3] };
   const wxReady = (window.Weather ? Promise.resolve() : loadFile("weather.js")).then(() => {
     wx.W = window.Weather;
@@ -762,8 +784,13 @@
     }
     wx.shower = anyShower;
     wx.cloudy = wx.on && cf.n > 0 && (anyShade > 0.1 || anyShower > 0);
+    // drift velocity (clouds a little faster than the ground wind) and the rain's slant: rain at
+    // height z fell from upwind, ~7 m/s fall speed, capped. Integrated in cloudUpdate, so a new
+    // wind changes the speed, not the position.
+    const v = wx.W.driftOf(wx.windTo, wx.windSpeed * 1.5, 1), u = wx.W.driftOf(wx.windTo, 1, 1), k = Math.min(0.8, wx.windSpeed / 7);
+    wx.vx = v.x; wx.vy = v.y; cf.slant[0] = -u.x * k; cf.slant[1] = -u.y * k;
     applyLight(); refreshChip();
-    map3.triggerRepaint(); kick(); cloudDraw();
+    map3.triggerRepaint(); kick(); cloudStale(); cloudPaint(); wake();
   }
   async function wxFetch() {
     if (!wx.on || !running || document.hidden || !wx.fetcher || !ready) return;
@@ -790,7 +817,7 @@
     updateSun(); refreshChip();
     if (Date.now() - wx.lastFetch > 5 * 60000) wxFetch();
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && running) { wxTick(); kick(); cloudDraw(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && running) { wxTick(); kick(); cloudStale(); cloudPaint(); wake(); } });
   // Particles need a new frame all the time (not with reduced motion: then they stand still)
   const wxAnimating = () => running && wx.on && !reduceMotion && !document.hidden && wx.maxDensity > 0 && !!drops;
   // Draw the rain/snow canvas for the map as it is now (positions from the last map frame)
@@ -802,35 +829,67 @@
     drops.draw(wxFrame);
     if (wxFrame.count) wx.draws++;   // (for tests)
   }
-  // With reduced motion (still particles) or no precipitation, redraw only when the map moves;
-  // the clouds follow every map frame
-  map3.on("render", () => { if (!wxAnimating()) wxDraw(performance.now()); cloudDraw(); });
-
-  // Clouds: drawn for the map as it is now; drifting with the wind on a slow timer (CLOUD_MS)
-  const CLOUD_MS = 200;
-  let cloudTimer = 0;
-  function cloudDraw() {
-    if (!clouds) return;
-    if (!running || !mat || !wx.cloudy || document.hidden) { clouds.clear(); return; }
-    const cv = map3.getCanvas(), f = cloudFrame;
-    f.cw = cv.clientWidth; f.ch = cv.clientHeight; f.pr = 0.5;
-    const t = reduceMotion ? 0 : (performance.now() - wx.t0) / 1000;
-    const d = wx.W.driftOf(wx.windTo, wx.windSpeed * 1.5, t);           // clouds move a little faster than the ground wind
-    f.drift[0] = d.x; f.drift[1] = d.y;
-    // rain at height z fell from upwind: ~7 m/s fall speed, capped
-    const k = Math.min(0.8, wx.windSpeed / 7), u = wx.W.driftOf(wx.windTo, 1, 1);
-    f.slant[0] = -u.x * k; f.slant[1] = -u.y * k;
-    clouds.draw(f, mat);
+  // The weather canvas follows the map only when the camera moved (the map also renders for buses
+  // easing, which changes nothing here): the clouds are ray marched at most CLOUD_MOVE_FPS times a
+  // second while moving, with a last one once it stops; the composite and still particles (no
+  // precipitation, reduced motion) are redrawn with the frame.
+  const CLOUD_MS = 200;             // drift timer (5 fps)
+  const CLOUD_IDLE_MS = 120000;     // the drift stops after this long without interaction or new weather
+  const CLOUD_MOVE_MS = 1000 / 15;  // CLOUD_MOVE_FPS = 15
+  const lastRenderM = new Float64Array(16), lastCloudM = new Float64Array(16);
+  const sameM = (a, b) => { for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false; return true; };
+  const cloudStale = () => { lastCloudM[0] = NaN; };
+  let cloudAt = -1e9, cloudTrail = 0, cloudTimer = 0, cloudsShown = false;
+  map3.on("render", () => {
+    if (!mat || sameM(mat, lastRenderM)) return;
+    lastRenderM.set(mat);
+    const now = performance.now();
+    cloudFollow(false);
+    if (!wxAnimating()) wxDraw(now);
+  });
+  map3.on("moveend", () => cloudFollow(true));
+  // Ray march for a new camera now, or - within CLOUD_MOVE_MS of the last one - once that has passed
+  function cloudFollow(paint) {
+    if (!wx.cloudy || !mat || sameM(mat, lastCloudM)) return;
+    const now = performance.now();
+    if (now - cloudAt >= CLOUD_MOVE_MS) { if (paint) cloudPaint(); else cloudUpdate(); }
+    else if (!cloudTrail) cloudTrail = setTimeout(() => { cloudTrail = 0; if (mat && !sameM(mat, lastCloudM)) cloudPaint(); }, CLOUD_MOVE_MS - (now - cloudAt) + 5);
+  }
+  // Ray march the clouds for the map as it is now (into the target; shown by the next wxDraw)
+  function cloudUpdate() {
+    if (!drops) return;
+    if (!running || !mat || !wx.cloudy || document.hidden || drops.lost) { if (cloudsShown) { drops.noClouds(); cloudsShown = false; } return; }
+    const cv = map3.getCanvas(), f = cloudFrame, now = performance.now();
+    f.cw = cv.clientWidth; f.ch = cv.clientHeight;
+    if (!reduceMotion) {
+      // integrate the drift; a long pause (idle, hidden) resumes where it stopped
+      const dt = wx.driftAt ? Math.min(1, (now - wx.driftAt) / 1000) : 0;
+      wx.drift[0] += wx.vx * dt; wx.drift[1] += wx.vy * dt;
+    }
+    wx.driftAt = now;
+    f.drift[0] = wx.drift[0]; f.drift[1] = wx.drift[1];
+    drops.clouds(f, mat);
+    lastCloudM.set(mat); cloudAt = now; cloudsShown = true;
     wx.cloudDraws++;
   }
-  const cloudsDrifting = () => running && wx.on && wx.cloudy && !reduceMotion && !document.hidden && !!clouds && wx.windSpeed > 0;
+  // …and show it now
+  function cloudPaint() { cloudUpdate(); if (!wxAnimating()) wxDraw(performance.now()); }   // (else the particle loop shows it)
+  const cloudsDrifting = () => running && wx.on && wx.cloudy && !reduceMotion && !document.hidden && !!drops && wx.windSpeed > 0
+    && performance.now() - wx.activeAt < CLOUD_IDLE_MS;
   function cloudLoop() {
     cloudTimer = 0;
-    if (!cloudsDrifting()) return;
-    cloudDraw();
+    if (!cloudsDrifting()) { wx.driftAt = 0; return; }        // idle: static until woken
+    if (performance.now() - cloudAt >= CLOUD_MS - 20) {         // (not again if the view just moved)
+      cloudUpdate();
+      if (!wxAnimating()) wxDraw(performance.now());           // (with particles their loop shows it)
+    }
     cloudTimer = setTimeout(cloudLoop, CLOUD_MS);
   }
   const cloudKick = () => { if (!cloudTimer && cloudsDrifting()) cloudTimer = setTimeout(cloudLoop, CLOUD_MS); };
+  // interaction, new weather or the page shown again: drift again for CLOUD_IDLE_MS
+  const wake = () => { wx.activeAt = performance.now(); cloudKick(); };
+  map3.on("movestart", wake);
+  host.addEventListener("pointerdown", wake, { passive: true });
   // Per frame: project the samples to the screen for the particles
   function wxUpdateFrame(cw, ch, ts) {
     const f = wxFrame;
@@ -1000,6 +1059,7 @@
     const c = map3.getCenter(), ref = { x: mercX(c.lng), y: mercY(c.lat), s: meterScale(c.lat), xray: z < 16.6 };
     const night = isNight();
     const dims = fleet?.dims || REAL;
+    const doorZoom = Math.max(0, Math.min(1, z - DOORS_ZOOM + 0.5));    // 0 at zoom 14.5 .. 1 at 15.5
     // Labels: project a point above each roof, place pills greedily (queueing / chosen lines first, then nearest)
     const cand = [], cw = map3.getCanvas().clientWidth, ch = map3.getCanvas().clientHeight;
     for (const t of targets) {
@@ -1051,13 +1111,14 @@
       g.heading = Math.PI / 2 - s.b * Math.PI / 180; g.k = k * ms / ref.s;
       g.bob = moving ? (1 + Math.sin(ts / 160 + s.phase)) * 0.03 * k : 0;
       g.roll = reduceMotion ? 0 : s.roll; g.spin = s.spin;
-      g.paint = t.color; g.tun = t.tun; g.night = night; g.door = s.door;
+      g.paint = t.color; g.tun = t.tun; g.night = night;
+      g.door = s.door * doorZoom;       // zooming out past DOORS_ZOOM swings them shut instead of popping
       g.lamp = t.queue ? (lampOn ? "#ffae1a" : "#4a3a1c") : night ? "#fff6d0" : "#f3ecd2";
       g.sign = t.queue ? (lampOn ? "#ff4a36" : "#6a231c") : "#ffb12e";
     }
     glBuses.length = nb;
     ref.nXray = nMine; ref.wheels = z >= 14.5;    // wheels are a few pixels when zoomed far out: skip them
-    ref.doors = z >= DOORS_ZOOM;                  // doors only where the model itself reads as a bus
+    ref.doors = doorZoom > 0;                     // doors only where the model itself reads as a bus
     ref.light = lightFrame; ref.wx = wxFrame;
     fleet.render(gl, matrix, ref, glBuses);
   }
@@ -1120,12 +1181,13 @@
   window.View3D = {
     show() {
       running = true; labelHost.hidden = false; requestAnimationFrame(() => map3.resize()); update(Date.now());
-      clearInterval(wx.tick); wx.tick = setInterval(wxTick, 60000); updateSun(); wxSchedule(300);
+      clearInterval(wx.tick); wx.tick = setInterval(wxTick, 60000); updateSun(); wxSchedule(300); wake();
     },
     hide() {
       running = false; labelHost.hidden = true; if (raf) cancelAnimationFrame(raf); raf = 0; lastTs = 0;
       clearInterval(wx.tick); clearTimeout(wx.timer); drops?.clear();
-      clearTimeout(cloudTimer); cloudTimer = 0; clouds?.clear();
+      clearTimeout(cloudTimer); clearTimeout(cloudTrail); cloudTimer = cloudTrail = 0;
+      drops?.noClouds(); cloudsShown = false; cloudStale(); lastRenderM[0] = NaN; drops?.clear();
     },
     update(now) { if (running) update(now); },
     map: map3,
