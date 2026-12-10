@@ -3,6 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171e1b" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="jakt.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bussjakt">
+<link rel="apple-touch-icon" href="jakt/icon-180.png">
 <title>Bussjakt</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap">
@@ -13,7 +21,7 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font: 15px/1.45 var(--body); display: grid; grid-template-rows: auto 1fr auto; }
-header { display: flex; align-items: center; gap: 12px; padding: 10px max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px)); background: var(--panel); border-bottom: 1px solid var(--line); }
+header { display: flex; align-items: center; gap: 12px; padding: max(10px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px)); background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 .lvl { font-weight: 600; font-size: 13px; color: var(--muted); }
 .xpbar { width: 90px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
@@ -38,6 +46,7 @@ header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 .events b { color: var(--gold); }
 #zen { position: fixed; inset: 0; background: #000; color: #4a4a4a; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; z-index: 2000; user-select: none; -webkit-user-select: none; touch-action: none; }
 #zen[hidden] { display: none; }
+html.zen, html.zen body { background: #000; }
 #zen .z1 { font: 600 15px var(--body); } #zen .z2 { font-size: 12px; color: #333; }
 #collection { position: fixed; inset: 0; background: var(--bg); z-index: 1500; display: flex; flex-direction: column; }
 #collection header { justify-content: space-between; }

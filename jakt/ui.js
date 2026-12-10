@@ -200,6 +200,14 @@ function showRide() {
 
 // ---------- Zen mode ----------
 const zen = $("zen");
+// Black the whole screen, including the browser's own bars where it follows theme-color (Safari does)
+const themeMetas = [...document.querySelectorAll('meta[name="theme-color"]')];
+themeMetas.forEach(m => { m.dataset.normal = m.content; });
+function showZen(on) {
+  zen.hidden = !on;
+  document.documentElement.classList.toggle("zen", on);
+  themeMetas.forEach(m => { m.content = on ? "#000000" : m.dataset.normal; });
+}
 let holdTimer = null;
 async function enterZen() {
   if (!ride) return;
@@ -209,12 +217,12 @@ async function enterZen() {
   await store.setActive(ride);
   if (!ride) return;
   $("zenLine").textContent = `${ride.line} mot ${ride.dest} · zen · +25 %`;
-  zen.hidden = false;
+  showZen(true);
 }
 async function leaveZen() {
   holdTimer = null;
   if (!ride) return;   // the ride ended during the hold
-  zen.hidden = true;
+  showZen(false);
   ride = setZen(ride, false);
   const from = zenStart?.samples || 0; zenStart = null;
   await store.setActive(ride);
@@ -253,7 +261,7 @@ async function pollOnce() {
 async function finish(ended) {
   clearTimeout(holdTimer); holdTimer = null;
   zenNote = null; zenStart = null; hiddenGap = false;
-  ride = null; zen.hidden = true; await store.setActive(null); releaseAwake();
+  ride = null; showZen(false); await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
   const pats = patterns.length ? patterns : await patternsFor(ended);   // last try if route data never came

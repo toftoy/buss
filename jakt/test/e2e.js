@@ -64,12 +64,15 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   await page.getByText("På bussen ✓").waitFor();
   await page.getByRole("button", { name: "Zen-modus" }).click();
   await page.getByText("27 mot Stopp 4 · zen · +25 %").waitFor();
+  // the whole page and the browser bars (theme-color) go black in zen mode
+  assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [true, ["#000000", "#000000"]]);
   for (let i = 0; i < 24; i++) { lat += 0.0005; await context.setGeolocation({ latitude: lat, longitude: 5.3301 }); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
   // a short tap does nothing, a 2 s hold leaves zen mode
   await page.mouse.click(200, 300);
   assert.ok(await page.getByText("· zen ·").isVisible());
   await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
   await page.getByText("Mens du var i zen:").waitFor();
+  assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [false, ["#ffffff", "#171e1b"]]);
   // spec: «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +25 %»
   await page.getByText(/^Mens du var i zen: \d+ strekning(er)?, \d+ nye kort, \d+ skatt(er)?, \+25 %$/).waitFor();
   await page.getByRole("button", { name: "Gå av" }).click();
