@@ -18,6 +18,9 @@ export async function openStore(name = "jakt") {
     addRide: summary => req(tx("rides", "readwrite").put(summary)),
     listRides: async () => (await req(tx("rides").getAll())).sort((a, b) => b.endedAt - a.endedAt),
     getActive: () => get("active"),
+    // What has been explored: stop positions and stretch shapes, once each (explore.js)
+    getExplore: () => get("explore"),
+    saveExplore: geo => put("explore", geo),
     setActive: ride => put("active", ride ?? null),
     getCache: async key => { const c = await get("cache:" + key); return c && c.until > Date.now() ? c.value : null; },
     setCache: (key, value, ttlMs) => put("cache:" + key, { value, until: Date.now() + ttlMs })

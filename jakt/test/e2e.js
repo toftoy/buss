@@ -528,7 +528,7 @@ const coins = page => page.evaluate(() => window.__jakt.view().map.queryRendered
 // along the test line from lat0 to lat1; `end` stores it as a finished ride, else it is left active
 async function playRide(page, lat0, lat1, { end = true } = {}) {
   await page.evaluate(async ([lineJson, lat0, lat1, end]) => {
-    const [{ parsePatterns }, R, { applyRide, emptyState, dailyTreasures, dateKey }, { segmentShapes }] = await Promise.all(["data", "ride", "game", "explore"].map(m => import(`/jakt/${m}.js`)));
+    const [{ parsePatterns }, R, { applyRide, emptyState, dailyTreasures, dateKey }, { segmentShapes, addToGeo, emptyGeo }] = await Promise.all(["data", "ride", "game", "explore"].map(m => import(`/jakt/${m}.js`)));
     const pats = parsePatterns(lineJson), steps = Math.round((lat1 - lat0) / 0.0005), t0 = Date.now() - (end ? 3600000 : steps * 10000);
     const bus = (lat, t) => ({ vehicleId: "B1", line: "27", lineRef: "SKY:Line:27", dest: "Stopp 4", lat, lon: 5.33, bearing: 0, updated: t });
     let ride = R.startRide(bus(lat0, t0), t0);
@@ -541,7 +541,8 @@ async function playRide(page, lat0, lat1, { end = true } = {}) {
     const pool = pats[0].quays.map(q => ({ id: q.stopPlaceId, name: q.name, lat: q.lat, lon: q.lon })), treasures = dailyTreasures(dateKey(Date.now()), pool);
     const res = applyRide((await s.getState()) || emptyState(), summary, { treasures, rarity: { "NSR:StopPlace:1": "rare", "NSR:StopPlace:2": "uncommon" } });
     const { path, ...stored } = summary;
-    await s.saveState(res.state); await s.addRide({ ...stored, shapes: segmentShapes(summary, fit?.p) });
+    await s.saveState(res.state); await s.addRide(stored);
+    await s.saveExplore(addToGeo((await s.getExplore()) || emptyGeo(), summary, segmentShapes(summary, fit?.p)));
   }, [lineJson, lat0, lat1, end]);
 }
 

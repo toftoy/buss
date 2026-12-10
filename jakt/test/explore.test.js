@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXPLORE, simplify, segmentShapes, exploredModel, liveExplored, exploredCells, isExplored, coverage, gameCellKm, coinFeatures, chestMarkers,
+import { EXPLORE, simplify, segmentShapes, exploredModel, emptyGeo, addToGeo, geoFromRides, segmentStops, liveExplored, exploredCells, isExplored, coverage, gameCellKm, coinFeatures, chestMarkers,
   landmarkFeatures, livePickups, exploredText, fogStrokes, fineOf, fineKey } from "../explore.js";
 import { emptyState } from "../game.js";
 import { toXY, cumulative, originOf, dist } from "../geo.js";
@@ -57,9 +57,20 @@ function played(now) {
   return { state, rides };
 }
 
-test("exploredModel: one line per segment (the stored shape when there is one, else straight), stops with cards, strength, km", () => {
-  const now = Date.parse("2026-12-10T12:00:00Z"), { state, rides } = played(now);
-  const m = exploredModel(rides, state, now);
+test("geometry record: one entry per stop and per segment key, first shape kept; rebuilt once from old rides", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z"), { rides } = played(now);
+  let g = addToGeo(emptyGeo(), rides[1], {});
+  g = addToGeo(g, rides[0], rides[0].shapes);
+  g = addToGeo(g, rides[0], { "27:A~B": [[1, 1], [2, 2]] });   // a later ride does not replace or duplicate it
+  assert.deepEqual(g.stops, { A: [60.39, 5.33], B: [60.40, 5.33], C: [60.41, 5.33] });
+  assert.deepEqual(Object.keys(g.shapes), ["27:A~B"]); assert.equal(g.shapes["27:A~B"].length, 3);
+  assert.deepEqual(geoFromRides(rides), g);
+  assert.deepEqual(segmentStops("27:NSR:StopPlace:1~NSR:StopPlace:2"), ["NSR:StopPlace:1", "NSR:StopPlace:2"]);
+});
+
+test("exploredModel: one line per segment in the state (stored shape, else straight), stops with cards, strength, km", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z"), { state, rides } = played(now), geo = geoFromRides(rides);
+  const m = exploredModel(geo, state, now);
   const by = Object.fromEntries(m.lines.map(l => [l.key, l]));
   assert.deepEqual(Object.keys(by).sort(), ["27:A~B", "27:B~C"]);
   assert.equal(by["27:A~B"].coords.length, 3, "the shape");
@@ -68,13 +79,13 @@ test("exploredModel: one line per segment (the stored shape when there is one, e
   assert.deepEqual(by["27:A~B"].bbox, { minLat: 60.39, maxLat: 60.40, minLon: 5.33, maxLon: 5.345 });
   assert.deepEqual(m.dots.map(d => d.id).sort(), ["A", "B", "C"]);
   assert.ok(m.km > 2.9 && m.km < 3.3, String(m.km));   // ~2 km round the bend + 1.1 km straight
-  // an older ride's shape is used too, whichever order they come in
-  assert.equal(exploredModel([...rides].reverse(), state, now).lines.find(l => l.key === "27:A~B").coords.length, 3);
   // only what the state has: a segment or stop card not in it is not explored
   const s2 = { ...state, segments: { "27:B~C": state.segments["27:B~C"] }, cards: { "stop:B": state.cards["stop:B"] } };
-  const m2 = exploredModel(rides, s2, now);
+  const m2 = exploredModel(geo, s2, now);
   assert.deepEqual([m2.lines.map(l => l.key), m2.dots.map(d => d.id)], [["27:B~C"], ["B"]]);
-  assert.deepEqual(exploredModel([], emptyState(), now), { lines: [], dots: [], km: 0 });
+  // a stop with no known position is left out, not drawn at 0,0
+  assert.deepEqual(exploredModel(emptyGeo(), state, now), { lines: [], dots: [], km: 0 });
+  assert.deepEqual(exploredModel(null, emptyState(), now), { lines: [], dots: [], km: 0 });
 });
 
 test("liveExplored: the ridden part and the stops passed so far", () => {
@@ -106,7 +117,13 @@ test("exploredCells: stops cover 150 m around them; the set is capped", () => {
   assert.ok(dot.size >= 3 && dot.size <= 9, String(dot.size));
   assert.ok(isExplored(dot, { lat: 60.3905, lon: 5.331 }));
   assert.ok(!isExplored(dot, { lat: 60.3905 + 0.004, lon: 5.331 }));
-  assert.equal(exploredCells(north, { max: 10 }).size, 10);
+  const capped = exploredCells({ ...north, dots: [{ id: "far", lat: 61, lon: 6 }] }, { max: 10 });
+  assert.equal(capped.size, 10); assert.equal(capped.capped, true);
+  assert.ok(isExplored(capped, { lat: 61, lon: 6 }), "stops first: a collected stop is in even when the cap is hit");
+  assert.equal(exploredCells(north).capped, undefined);
+  const cov = coverage(capped, cellOf({ lat: 61, lon: 6 }));
+  assert.equal(cov.atLeast, true);
+  assert.match(exploredText(cov, 1, { ns: 11, ew: 11 }), /^Utforsket: minst \d+,\d % av kartruta/);
   assert.equal(exploredCells({ lines: [], dots: [] }).size, 0);
 });
 test("coverage: the share of the game cell (100 × 100 exploration cells) that is explored", () => {

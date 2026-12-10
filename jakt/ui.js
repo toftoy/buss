@@ -5,7 +5,7 @@ import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, ba
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
-import { exploredModel, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
+import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
 import { glAvailable, createGlMap } from "./map-gl.js";
 import { createLeafletMap } from "./map-leaflet.js";
 
@@ -183,8 +183,17 @@ function showChests() {
 let explored = { lines: [], dots: [], km: 0 }, cellsMemo = null, liveSig = null, coinSig = null;
 const pools = new Map(), landmarkPools = new Map();   // grid cell key → cached stops / landmarks (null: not cached)
 const exploredCellsNow = () => cellsMemo?.of === explored ? cellsMemo.cells : (cellsMemo = { of: explored, cells: exploredCells(explored) }).cells;
+// The geometry record (stop positions, stretch shapes) grows only with new stops and stretches; it is
+// built from the stored rides once, for players who rode before it existed
+let geo = null;
+async function loadGeo() {
+  if (geo) return geo;
+  let g = null; try { g = await store.getExplore(); } catch {}
+  if (!g) { g = geoFromRides(await store.listRides()); try { await store.saveExplore(g); } catch {} }
+  return geo ||= g;
+}
 async function refreshExplore() {
-  explored = exploredModel(await store.listRides(), state, Date.now());
+  explored = exploredModel(await loadGeo(), state, Date.now());
   mv.setStretches(explored.lines);
   liveSig = null; mv.setExplore(explored, liveExplored(null)); showLive();
   coinSig = null; refreshCoins(); refreshLandmarks();
@@ -476,8 +485,11 @@ async function finish(ended) {
   const prevXp = state.xp;
   state = res.state;
   const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
+  await store.saveState(state);
+  // a failed write must not hide the result: «Turen er ferdig» always shows
+  try { await store.addRide(stored); } catch (e) { console.warn("Bussjakt: turen ble ikke lagret", e); }
   // the route between the stops (timetable geometry, not GPS) lets the explored area follow the road
-  await store.saveState(state); await store.addRide({ ...stored, shapes: segmentShapes(summary, fit?.p) });
+  try { geo = addToGeo(await loadGeo(), summary, segmentShapes(summary, fit?.p)); await store.saveExplore(geo); } catch (e) { console.warn("Bussjakt:", e); }
   renderHeader(); drawTreasures(); refreshExplore();
   const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`

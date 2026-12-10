@@ -62,22 +62,34 @@ const bboxOf = coords => {
 };
 const lengthM = coords => { let m = 0; for (let i = 1; i < coords.length; i++) m += dist({ lat: coords[i - 1][0], lon: coords[i - 1][1] }, { lat: coords[i][0], lon: coords[i][1] }); return m; };
 
-// What has been explored, from the stored rides (newest first, as listRides gives them) and the state:
+// The geometry of what has been explored, kept in one bounded record (not per ride): where each stop
+// is and the route shape of each stretch, once per stop id and per segment key:
+// { v: 1, stops: { id: [lat, lon] }, shapes: { segmentKey: [[lat, lon], …] } }
+export const emptyGeo = () => ({ v: 1, stops: {}, shapes: {} });
+// Add a finished ride's stops and the shapes of stretches not seen before (a new object)
+export function addToGeo(geo, summary, shapes = {}) {
+  const g = { v: 1, stops: { ...geo?.stops }, shapes: { ...geo?.shapes } };
+  for (const s of summary.stops || []) if (Number.isFinite(s.lat) && !g.stops[s.id]) g.stops[s.id] = [s.lat, s.lon];
+  for (const [k, c] of Object.entries(shapes)) if (!g.shapes[k] && c?.length >= 2) g.shapes[k] = c;
+  return g;
+}
+// Once, for players with rides stored before the record existed (newest first, as listRides gives them)
+export const geoFromRides = rides => [...(rides || [])].reverse().reduce((g, r) => addToGeo(g, r, r.shapes || {}), emptyGeo());
+// The two stop ids of a segment key «line:a~b» (stop ids may contain colons, line codes do not)
+export const segmentStops = key => key.slice(key.indexOf(":") + 1).split("~");
+
+// What has been explored, from the state (segment keys, stop cards) and the geometry record:
 // { lines: [{ key, coords, n (rides in the last 14 days), bbox }], dots: [{ id, lat, lon }], km }
-export function exploredModel(rides, state, now) {
-  const lines = new Map(), dots = new Map();
-  for (const r of rides || []) {
-    const at = new Map((r.stops || []).map(s => [s.id, s]));
-    for (const s of r.stops || []) if (state.cards["stop:" + s.id] && !dots.has(s.id) && Number.isFinite(s.lat)) dots.set(s.id, { id: s.id, lat: s.lat, lon: s.lon });
-    for (const sg of r.segments || []) {
-      if (!state.segments[sg.key] || lines.get(sg.key)?.shaped) continue;
-      const shape = r.shapes?.[sg.key], a = at.get(sg.a), b = at.get(sg.b);
-      const coords = shape?.length >= 2 ? shape : a && b ? [[a.lat, a.lon], [b.lat, b.lon]] : null;
-      if (coords && (!lines.has(sg.key) || shape)) lines.set(sg.key, { key: sg.key, coords, shaped: !!shape });
-    }
+export function exploredModel(geo, state, now) {
+  const at = id => { const p = geo?.stops?.[id]; return p ? { lat: p[0], lon: p[1] } : null; };
+  const lines = [], dots = [];
+  for (const key of Object.keys(state.cards)) if (key.startsWith("stop:")) { const id = key.slice(5), p = at(id); if (p) dots.push({ id, ...p }); }
+  for (const key of Object.keys(state.segments)) {
+    const shape = geo?.shapes?.[key], [a, b] = segmentStops(key).map(at);
+    const coords = shape?.length >= 2 ? shape : a && b ? [[a.lat, a.lon], [b.lat, b.lon]] : null;
+    if (coords) lines.push({ key, coords, n: strength(state, key, now), bbox: bboxOf(coords) });
   }
-  const list = [...lines.values()].map(l => ({ key: l.key, coords: l.coords, n: strength(state, l.key, now), bbox: bboxOf(l.coords) }));
-  return { lines: list, dots: [...dots.values()], km: list.reduce((a, l) => a + lengthM(l.coords), 0) / 1000 };
+  return { lines, dots, km: lines.reduce((a, l) => a + lengthM(l.coords), 0) / 1000 };
 }
 
 // The part of the current ride that would be explored if it ended now (from the live score)
@@ -106,12 +118,14 @@ export function exploredCells(model, { lineM = EXPLORE.LINE_M, stopM = EXPLORE.S
     }
     return false;
   };
+  // stops first: if the cap is hit, the places the player collected are in
+  const capped = () => { out.capped = true; return out; };
+  for (const d of model.dots || []) if (cover(d, [0, 0], [0, 0], stopM, { minLat: d.lat, maxLat: d.lat, minLon: d.lon, maxLon: d.lon })) return capped();
   for (const l of model.lines || []) for (let s = 1; s < l.coords.length; s++) {
     const a = { lat: l.coords[s - 1][0], lon: l.coords[s - 1][1] }, b = { lat: l.coords[s][0], lon: l.coords[s][1] };
     const bb = { minLat: Math.min(a.lat, b.lat), maxLat: Math.max(a.lat, b.lat), minLon: Math.min(a.lon, b.lon), maxLon: Math.max(a.lon, b.lon) };
-    if (cover(a, [0, 0], toXY(b, a), lineM, bb)) return out;
+    if (cover(a, [0, 0], toXY(b, a), lineM, bb)) return capped();
   }
-  for (const d of model.dots || []) if (cover(d, [0, 0], [0, 0], stopM, { minLat: d.lat, maxLat: d.lat, minLon: d.lon, maxLon: d.lon })) return out;
   return out;
 }
 export const isExplored = (cells, p) => cells.has(fineKey(fineOf(p)));
@@ -120,7 +134,7 @@ export function coverage(cells, gameCell) {
   const ni = Math.round(0.1 / EXPLORE.FINE_LAT), nj = Math.round(0.2 / EXPLORE.FINE_LON), i0 = gameCell.i * ni, j0 = gameCell.j * nj;
   let n = 0;
   for (const k of cells) { const c = k.indexOf(":"), i = Number(k.slice(0, c)) - i0, j = Number(k.slice(c + 1)) - j0; if (i >= 0 && i < ni && j >= 0 && j < nj) n++; }
-  return { explored: n, total: ni * nj, f: n / (ni * nj) };
+  return { explored: n, total: ni * nj, f: n / (ni * nj), atLeast: !!cells.capped };   // capped: the share is a lower bound
 }
 // Size of a game cell on the ground, in km (rounded): { ns, ew }
 export const gameCellKm = gameCell => ({ ns: Math.round(0.1 * 111.2), ew: Math.round(0.2 * 111.32 * Math.cos(((gameCell.i + 0.5) * 0.1) * Math.PI / 180)) });
@@ -161,7 +175,7 @@ export function livePickups(live) {
 // «Utforsket: 3,2 % av kartruta (ca. 11 × 11 km) · 12,4 km strekninger»
 export function exploredText(cov, km, size) {
   const f = new Intl.NumberFormat("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  return `Utforsket: ${f.format(100 * cov.f)} % av kartruta (ca. ${size.ns} × ${size.ew} km) · ${f.format(km)} km strekninger`;
+  return `Utforsket: ${cov.atLeast ? "minst " : ""}${f.format(100 * cov.f)} % av kartruta (ca. ${size.ns} × ${size.ew} km) · ${f.format(km)} km strekninger`;
 }
 
 // ---------- Fog drawing (used by the MapLibre map; pure apart from the callbacks) ----------
