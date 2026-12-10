@@ -176,9 +176,11 @@ export function fogStrokes(lines, dots, project, radiusAt, view, { lineM = EXPLO
   for (const l of lines) {
     if (!visible(l.bbox)) continue;
     let prev = null;
-    for (const [la, lo] of l.coords) {
-      const p = project(la, lo); points++;
+    for (let i = 0; i < l.coords.length; i++) {
+      const p = project(l.coords[i][0], l.coords[i][1]); points++;
       const r = radiusAt(p[1], lineM);
+      // a bend smaller than a fifth of the corridor's width does not show: skip the point (not the last)
+      if (prev && i < l.coords.length - 1 && Math.abs(p[0] - prev.x) + Math.abs(p[1] - prev.y) < 0.4 * r) continue;
       if (prev) bucket((r + prev.r) / 2).segs.push(prev.x, prev.y, p[0], p[1]);   // round caps close the joints
       prev = { x: p[0], y: p[1], r };
     }

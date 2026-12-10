@@ -1,10 +1,13 @@
 // Screens and wiring for Bussjakt.
 import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, backoffMs, RETRY_MAX } from "./data.js";
-import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize } from "./ride.js";
+import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize, fitPattern } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
+import { exploredModel, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
+import { glAvailable, createGlMap } from "./map-gl.js";
+import { createLeafletMap } from "./map-leaflet.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -41,58 +44,60 @@ const codespace = () => { const cs = (ride?.lineRef || "").split(":")[0]; return
 const patternsFor = async r => { try { return await fetchPatterns(r.lineRef || `${codespace()}:Line:${r.line}`); } catch { return []; } };
 
 // ---------- Map ----------
-const map = L.map("map", { zoomControl: false }).setView(region().centre, 14);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
-const meMarker = L.circleMarker([0, 0], { radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb", fillOpacity: 1 });
-// The ride's bus: a round badge with the line number, the line colour and a direction arrow; the
-// player sits on it once the ride is confirmed (their own dot is hidden then)
-const busMarker = L.marker([0, 0], { keyboard: false, interactive: false, zIndexOffset: 1000 });
-const rideLayer = L.layerGroup().addTo(map);   // ridden route, route ahead, stops passed and next
-const treasureLayer = L.layerGroup().addTo(map);
+// The game map (MapLibre, map-gl.js) when WebGL and MapLibre are there. Otherwise, or if its style
+// does not load, the plain Leaflet map (map-leaflet.js), fetched only then. Both have one interface.
+const LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min";
+const loadFile = src => new Promise((resolve, reject) => {
+  const css = src.endsWith(".css"), el = document.createElement(css ? "link" : "script");
+  if (css) { el.rel = "stylesheet"; el.href = src; } else el.src = src;
+  el.onload = resolve; el.onerror = () => reject(new Error("Fikk ikke lastet " + src)); document.head.append(el);
+});
+// No map at all (offline and no Leaflet): the game still works without one
+const noMap = () => ({ kind: "none", on() {}, getZoom: () => 14, setView() {}, setMe() {}, setBus() {}, setRideLines() {}, setRideStops() {}, clearRide() {}, follow() {},
+  setTreasures() {}, setStretches() {}, setExplore() {}, setCoins() {}, setLandmarks() {}, destroy() {} });
+async function leafletMap(centre, zoom) {
+  try { if (!window.L) await Promise.all([loadFile(LEAFLET + ".css"), loadFile(LEAFLET + ".js")]); return createLeafletMap($("map"), { centre, zoom }); }
+  catch { return noMap(); }
+}
+let mv = null, booted = false, glFailed = false;
+if (glAvailable()) {
+  try { mv = createGlMap($("map"), { centre: region().centre, zoom: 14, controls: $("mapctl"), onFail: () => { glFailed = true; if (booted) toLeaflet(); } }); }
+  catch (e) { console.warn("Spillkart:", e); mv = null; }
+}
+if (!mv) mv = await leafletMap(region().centre, 14);
+mv.on("*", onMapEvent);
+// The game map failed after the page had started: the same things on the plain map
+async function toLeaflet() {
+  const at = me || lastBus || { lat: region().centre[0], lon: region().centre[1] };
+  mv.destroy(); mv = noMap();
+  const next = await leafletMap([at.lat, at.lon], 15);
+  mv = next; mv.on("*", onMapEvent);
+  coinSig = liveSig = chestSig = null; drawnSig = null;
+  showMe(); drawTreasures(); refreshExplore(); drawRide();
+}
 // Jump to the player: once on the first fix (unless they already moved the map), and on the button
 let centredOnce = false, wantCentre = false;
-// During a ride the map follows the bus until the player drags it; «Følg bussen» resumes
-// A zoom the player starts (pinch, wheel, double tap) stops following too; the page's own moves
-// run through moveMap, unanimated so their zoomstart fires while the flag is set.
-let following = true, autoMove = false;
-const moveMap = fn => { autoMove = true; try { fn(); } finally { autoMove = false; } };
+// During a ride the map follows the bus until the player drags it or zooms; «Følg bussen» resumes.
+// The map views tell the player's own moves from the page's.
+let following = true;
 const stopFollowing = () => { if (ride && following) { following = false; followBtn(); } };
-map.on("dragstart", () => { centredOnce = true; stopFollowing(); });
-map.on("zoomstart", () => { if (!autoMove) stopFollowing(); });
-const centreOnMe = () => moveMap(() => map.setView([me.lat, me.lon], Math.max(map.getZoom(), 16), { animate: false }));
-const LocateControl = L.Control.extend({
-  options: { position: "topleft" },
-  onAdd() {
-    const wrap = L.DomUtil.create("div", "leaflet-bar");
-    const b = L.DomUtil.create("button", "locate", wrap);
-    b.type = "button"; b.id = "locate"; b.title = "Vis min posisjon"; b.setAttribute("aria-label", "Vis min posisjon");
-    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>';
-    L.DomEvent.disableClickPropagation(wrap);
-    L.DomEvent.on(b, "click", () => { stopFollowing(); if (me) centreOnMe(); else wantCentre = true; });   // during a ride: look at me, not the bus
-    return wrap;
-  }
-});
-new LocateControl().addTo(map);
-const FollowControl = L.Control.extend({
-  options: { position: "bottomright" },
-  onAdd() {
-    const b = L.DomUtil.create("button", "follow");
-    b.type = "button"; b.id = "follow"; b.hidden = true; b.textContent = "Følg bussen";
-    L.DomEvent.disableClickPropagation(b);
-    L.DomEvent.on(b, "click", () => { following = true; followBtn(); if (lastBus) moveMap(() => map.setView([lastBus.lat, lastBus.lon], Math.max(map.getZoom(), 15), { animate: false })); });
-    return b;
-  }
-});
-new FollowControl().addTo(map);
-const followBtn = () => { const b = $("follow"); if (b) b.hidden = !ride || following; };
+function onMapEvent(type, data) {
+  if (type === "drag") { centredOnce = true; stopFollowing(); }
+  else if (type === "zoom") stopFollowing();
+  else if (type === "view") loadViewPools(data);
+}
+const centreOnMe = () => mv.setView(me, Math.max(mv.getZoom(), 16));
+const showMe = () => mv.setMe(me && !onBus() ? me : null);
+$("locate").onclick = () => { stopFollowing(); if (me) centreOnMe(); else wantCentre = true; };   // during a ride: look at me, not the bus
+$("follow").onclick = () => { following = true; followBtn(); if (lastBus) mv.setView(lastBus, Math.max(mv.getZoom(), 15)); };
+const followBtn = () => { $("follow").hidden = !ride || following; };
 
 // ---------- Location ----------
 if ("geolocation" in navigator) navigator.geolocation.watchPosition(p => {
   const next = { lat: p.coords.latitude, lon: p.coords.longitude };
   if (typeof p.coords.heading === "number" && !isNaN(p.coords.heading)) myHeading = p.coords.heading;
-  me = next; meMarker.setLatLng([me.lat, me.lon]);
-  if (!onBus()) meMarker.addTo(map);
-  document.getElementById("locate")?.classList.add("on");
+  me = next; showMe();
+  $("locate").classList.add("on");
   if (!centredOnce || wantCentre) { centredOnce = true; wantCentre = false; centreOnMe(); }
   if (!autoRegion && !autoBlocked) {
     autoBlocked = unsupportedAt(me);
@@ -120,7 +125,7 @@ function prefetchLandmarks(p) {
   t.busy = true;
   (async () => {
     try {
-      if (!(await store.getCache("landmarks:" + k))) await store.setCache("landmarks:" + k, await fetchLandmarks(cellBox(c)), WEEK);
+      if (!(await store.getCache("landmarks:" + k))) { const list = await fetchLandmarks(cellBox(c)); await store.setCache("landmarks:" + k, list, WEEK); landmarkPools.set(k, list); refreshLandmarks(); }
       t.done = true;
     } catch { t.fails++; t.next = Date.now() + backoffMs(t.fails); }
     finally { t.busy = false; }
@@ -145,6 +150,7 @@ function pinHere(p) {
 async function stopPool(key) {
   let pool = await store.getCache("stops:" + key);
   if (!pool) { try { pool = await fetchBusStops(cellBox(cellFromKey(key))); await store.setCache("stops:" + key, pool, WEEK); } catch { pool = []; } }
+  if (pool.length && pools.get(key) !== pool) { pools.set(key, pool); refreshCoins(); }
   return pool;
 }
 // fallback: where to draw from when the day has no pins (e.g. the ride's last sample)
@@ -156,15 +162,62 @@ async function treasuresFor(ms = Date.now(), fallback = null) {
   const lists = await Promise.all(pins.map(async pin => dailyTreasures(day, nearPin(await stopPool(pin.k), pin))));
   return uniqueById(lists.flat());
 }
-let drawnSig = null;
+let drawnSig = null, todays = [];
 async function drawTreasures() {
   // Around the player, or (no GPS right now) around today's pinned point; nothing before any fix
   if (!me && !pinsOf(dateKey(Date.now())).length) return;
   drawnSig = treasureSig();
-  const list = await treasuresFor();
-  treasureLayer.clearLayers();
-  for (const t of list) if (!state.treasures[t.id])
-    L.circleMarker([t.lat, t.lon], { radius: 6, color: "#c08a1a", weight: 2, fillColor: "#ffd166", fillOpacity: 1 }).bindTooltip(`${t.item} ved ${t.name}`).addTo(treasureLayer);
+  todays = await treasuresFor();
+  chestSig = null; showChests();
+}
+// Chests: found ones open (the plain map hides them), and on the game map also those picked up on this ride
+let chestSig = null;
+function showChests() {
+  const got = livePickups(ride && onBus() ? live : null).treasures, sig = [todays.map(t => t.id).join(), Object.keys(state.treasures).length, [...got].join()].join("|");
+  if (sig === chestSig) return;
+  chestSig = sig; mv.setTreasures(chestMarkers(todays, state, got));
+}
+
+// ---------- Game map: explored area (fog of war), coins, landmarks ----------
+// Everything here comes from what is stored or cached already: no requests of its own.
+let explored = { lines: [], dots: [], km: 0 }, cellsMemo = null, liveSig = null, coinSig = null;
+const pools = new Map(), landmarkPools = new Map();   // grid cell key → cached stops / landmarks (null: not cached)
+const exploredCellsNow = () => cellsMemo?.of === explored ? cellsMemo.cells : (cellsMemo = { of: explored, cells: exploredCells(explored) }).cells;
+async function refreshExplore() {
+  explored = exploredModel(await store.listRides(), state, Date.now());
+  mv.setStretches(explored.lines);
+  liveSig = null; mv.setExplore(explored, liveExplored(null)); showLive();
+  coinSig = null; refreshCoins(); refreshLandmarks();
+}
+// The ride so far clears the fog as it goes, turns its stops' coins gold and opens its chests
+function showLive() {
+  const l = ride && onBus() ? live : null, lx = liveExplored(l), last = lx.lines[0]?.coords.at(-1);
+  const sig = [lx.lines[0]?.coords.length, last?.join(), lx.dots.length].join("|");
+  if (sig !== liveSig) { liveSig = sig; mv.setExplore(null, lx); }
+  refreshCoins(); showChests();
+}
+function refreshCoins() {
+  if (mv.kind !== "gl") return;
+  const got = livePickups(ride && onBus() ? live : null).stops, list = [...pools.values()].filter(Boolean);
+  const sig = [list.length, Object.keys(state.cards).length, [...got].join()].join("|");
+  if (sig === coinSig) return;
+  coinSig = sig; mv.setCoins(coinFeatures(list, state, got));
+}
+function refreshLandmarks() {
+  if (mv.kind !== "gl") return;
+  mv.setLandmarks(landmarkFeatures([...landmarkPools.values()].filter(Boolean).flat(), state, exploredCellsNow()));
+}
+// The game map moved: read the cached stops and landmarks of the grid cells in view (never fetched here)
+async function loadViewPools(v) {
+  if (v.zoom < 13) return;
+  const b = v.bounds, keys = new Set([[b.minLat, b.minLon], [b.minLat, b.maxLon], [b.maxLat, b.minLon], [b.maxLat, b.maxLon]].map(([lat, lon]) => cellKey(cellOf({ lat, lon }))));
+  let stops = false, marks = false;
+  for (const k of keys) {
+    if (!pools.has(k)) { pools.set(k, null); const p = await store.getCache("stops:" + k); if (p?.length && !pools.get(k)) { pools.set(k, p); stops = true; } }
+    if (!landmarkPools.has(k)) { landmarkPools.set(k, null); const l = await store.getCache("landmarks:" + k); if (l?.length && !landmarkPools.get(k)) { landmarkPools.set(k, l); marks = true; } }
+  }
+  if (stops) refreshCoins();
+  if (marks) refreshLandmarks();
 }
 
 // ---------- Panel screens ----------
@@ -179,7 +232,7 @@ function showStart(note = "") {
   $("region").onchange = e => {
     const was = blocked();
     regionChoice = e.target.value; lsSet(REGION_KEY, regionChoice === "auto" ? "" : regionChoice);
-    if (!me) map.setView(region().centre, map.getZoom());
+    if (!me) mv.setView({ lat: region().centre[0], lon: region().centre[1] }, mv.getZoom());
     if (blocked() !== was) showStart();
   };
 }
@@ -205,7 +258,7 @@ async function checkIn() {
 async function begin(vehicle) {
   ride = startRide(vehicle, Date.now()); hiddenGap = false; patterns = [];
   live = null; seenToasts = new Set(); rarityTries = 0; lastBus = vehicle; following = true;
-  moveMap(() => map.setView([vehicle.lat, vehicle.lon], Math.max(map.getZoom(), 16), { animate: false }));
+  mv.setView(vehicle, Math.max(mv.getZoom(), 16));
   await store.setActive(ride);
   const id = ride.id, p = await patternsFor(ride);
   if (ride?.id !== id) return;   // ended while loading
@@ -319,67 +372,26 @@ async function updateLive() {
   primeToasts = false;
   renderHeader(); drawRide();
 }
-function busIcon(colour, bearing, withMe) {
-  return L.divIcon({ className: "", iconSize: [46, 46], iconAnchor: [23, 23],
-    html: `<div class="rbus" style="--c:${colour};--ct:${textOn(colour)};--r:${bearing ?? 0}deg">${bearing != null ? `<div class="arrow"></div>` : ""}<div class="b">${esc(ride.line)}</div>${withMe ? `<span class="you" title="Du"></span>` : ""}</div>` });
-}
-const stopIcon = (cls, text = "") => L.divIcon({ className: "", iconSize: [18, 18], iconAnchor: [9, 9], html: `<span class="rstop ${cls}">${text}</span>` });
-// The ride's layers are kept between polls and only changed where something changed: the lines get
-// new points, stop markers (keyed by kind and stop) are added or removed, the bus icon is replaced
-// only when its line, colour, direction or rider changes.
-const rideLines = {
-  ahead: L.polyline([], { weight: 4, opacity: 0.5, dashArray: "1 9", lineCap: "round", interactive: false, className: "route-ahead" }),
-  casing: L.polyline([], { weight: 12, opacity: 0.9, interactive: false }),
-  ridden: L.polyline([], { weight: 8, interactive: false, className: "route-ridden" })
-};
-const stopMarkers = new Map();
-let busIconKey = null, lineStyleKey = null;
+// The ride on the map: the bus (the player on it once confirmed), the part ridden, the route ahead,
+// the stops passed and the next one. The map views only change what changed since the last poll.
 function drawRide() {
-  if (!ride) {
-    rideLayer.clearLayers(); stopMarkers.clear(); busMarker.remove(); busIconKey = null;
-    if (me) meMarker.addTo(map);   // the player's own dot comes back after the ride
-    followBtn(); return;
-  }
+  if (!ride) { mv.clearRide(); showMe(); followBtn(); showLive(); return; }   // the player's own dot comes back after the ride
   if (!zen.hidden) return;   // zen: the screen is black, so no map work; leaving zen redraws
   const c = lineColour();
-  if (lastBus) {
-    const key = [ride.line, c, lastBus.bearing, onBus()].join("|");
-    if (key !== busIconKey) { busMarker.setIcon(busIcon(c, lastBus.bearing, onBus())); busIconKey = key; }
-    busMarker.setLatLng([lastBus.lat, lastBus.lon]);
-    if (!map.hasLayer(busMarker)) busMarker.addTo(map);
-  }
-  if (onBus()) meMarker.remove(); else if (me) meMarker.addTo(map);
+  if (lastBus) mv.setBus(lastBus, { line: ride.line, colour: c, text: textOn(c), withMe: onBus() });
+  showMe();
   const pr = onBus() ? live?.progress : null;
-  const styleKey = c + "|" + cssVar("--panel");
-  if (styleKey !== lineStyleKey) {
-    lineStyleKey = styleKey;
-    rideLines.ahead.setStyle({ color: c }); rideLines.ridden.setStyle({ color: c }); rideLines.casing.setStyle({ color: cssVar("--panel") || "#fff" });
-  }
-  let added = false;
-  for (const [ln, pts] of [[rideLines.ahead, pr?.ahead], [rideLines.casing, pr?.ridden], [rideLines.ridden, pr?.ridden]]) {
-    if (pts?.length) { ln.setLatLngs(pts); if (!rideLayer.hasLayer(ln)) { rideLayer.addLayer(ln); added = true; } }
-    else if (rideLayer.hasLayer(ln)) rideLayer.removeLayer(ln);
-  }
-  if (added) { if (rideLayer.hasLayer(rideLines.casing)) rideLines.casing.bringToFront(); if (rideLayer.hasLayer(rideLines.ridden)) rideLines.ridden.bringToFront(); }
-  const want = new Map();
+  mv.setRideLines({ ahead: pr?.ahead, ridden: pr?.ridden, colour: c, casing: cssVar("--panel") || "#fff" });
+  const stops = [];
   if (pr) {
-    for (const q of pr.upcoming.slice(1)) want.set("a:" + q.stopPlaceId, () => L.marker([q.lat, q.lon], { icon: stopIcon("ahead"), interactive: false, keyboard: false }));
-    for (const st of live.summary.stops) want.set("p:" + st.id, () => L.marker([st.lat, st.lon], { icon: stopIcon("passed", "✓"), interactive: false, keyboard: false, title: st.name }));
-    const nx = pr.next;
-    if (nx) want.set("n:" + nx.stopPlaceId, () => L.marker([nx.lat, nx.lon], { icon: stopIcon("next"), keyboard: false })
-      .bindTooltip(`Neste: ${esc(nx.name)}`, { permanent: true, direction: "top", offset: [0, -10], className: "nexttip" }));
+    for (const q of pr.upcoming.slice(1)) stops.push({ key: "a:" + q.stopPlaceId, lat: q.lat, lon: q.lon, cls: "ahead" });
+    for (const st of live.summary.stops) stops.push({ key: "p:" + st.id, lat: st.lat, lon: st.lon, cls: "passed", text: "✓", title: st.name });
+    if (pr.next) stops.push({ key: "n:" + pr.next.stopPlaceId, lat: pr.next.lat, lon: pr.next.lon, cls: "next", tip: `Neste: ${pr.next.name}` });
   }
-  for (const [k, m] of stopMarkers) if (!want.has(k)) { rideLayer.removeLayer(m); stopMarkers.delete(k); }
-  for (const [k, make] of want) if (!stopMarkers.has(k)) { const m = make(); rideLayer.addLayer(m); stopMarkers.set(k, m); }
-  if (following && lastBus) {
-    // keep the bus centred and the next stop in view: zoom out only as far as needed, never in
-    const at = L.latLng(lastBus.lat, lastBus.lon), nx = pr?.next && L.latLng(pr.next.lat, pr.next.lon);
-    if (nx && !map.getBounds().pad(-0.15).contains(nx)) {
-      const far = L.latLng(2 * at.lat - nx.lat, 2 * at.lng - nx.lng);   // mirror point: the bus stays in the middle
-      moveMap(() => map.fitBounds(L.latLngBounds([nx, far]), { maxZoom: map.getZoom(), padding: [40, 40], animate: false }));
-    } else moveMap(() => map.panTo(at, { animate: true, duration: 0.6 }));
-  }
+  mv.setRideStops(stops);
+  if (following && lastBus) mv.follow(lastBus, pr?.next);   // the bus centred, the next stop in view
   followBtn();
+  showLive();
 }
 
 // ---------- Zen mode ----------
@@ -452,7 +464,7 @@ async function finish(ended) {
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
   const pats = patterns.length ? patterns : await patternsFor(ended);   // last try if route data never came
-  const summary = summarize(ended, pats);
+  const fit = fitPattern(ended.samples, pats), summary = summarize(ended, pats, fit);
   // rarity: fetched once during the ride for the line's stops (the live score used the same); only what is missing is asked for now
   const known = rideRarity.id === ended.id ? rideRarity.map : {};
   const newIds = summary.stops.map(s => s.id).filter(id => !state.cards["stop:" + id] && !(id in known));
@@ -464,8 +476,9 @@ async function finish(ended) {
   const prevXp = state.xp;
   state = res.state;
   const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
-  await store.saveState(state); await store.addRide(stored);
-  renderHeader(); drawTreasures(); drawStretches();
+  // the route between the stops (timetable geometry, not GPS) lets the explored area follow the road
+  await store.saveState(state); await store.addRide({ ...stored, shapes: segmentShapes(summary, fit?.p) });
+  renderHeader(); drawTreasures(); refreshExplore();
   const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
     : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}` : `Nivå ${e.level}!`;
@@ -494,20 +507,6 @@ function renderHeader() {
   $("xp").style.width = pct(b.stored); $("xpGhost").style.width = pct(b.ghost);
 }
 
-// ---------- Stretches on the map ----------
-const stretchLayer = L.layerGroup().addTo(map);
-async function drawStretches() {
-  stretchLayer.clearLayers();
-  const now = Date.now(), seen = new Set();
-  for (const r of await store.listRides()) for (const sg of r.segments) {
-    if (seen.has(sg.key)) continue; seen.add(sg.key);
-    const a = r.stops.find(s => s.id === sg.a), b = r.stops.find(s => s.id === sg.b);
-    if (!a || !b) continue;
-    const n = strength(state, sg.key, now);
-    L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: "#1f7a4d", weight: 3 + Math.min(6, n), opacity: n ? 0.85 : 0.25, className: "stretch" }).addTo(stretchLayer);
-  }
-}
-
 // ---------- Collection ----------
 async function openCollection() {
   const el = document.createElement("div"); el.id = "collection";
@@ -532,7 +531,10 @@ async function openCollection() {
       const names = new Map(); for (const r of await store.listRides()) for (const s of r.stops) names.set(s.id, s.name);
       const rows = Object.keys(state.segments).map(k => { const i = k.indexOf(":"), line = k.slice(0, i), pair = k.slice(i + 1); const [a, b] = pair.split("~"); return { line, a: names.get(a) || a, b: names.get(b) || b, n: strength(state, k, now) }; })
         .sort((x, y) => y.n - x.n);
-      coll.innerHTML = rows.length ? rows.map(r => `<div class="card"><span>${esc(r.line)}: ${esc(r.a)} – ${esc(r.b)} · ${r.n} turer siste 14 dager</span></div>`).join("") : empty("Ingen strekninger ennå.");
+      // how much of the grid cell around the player (about 11 × 11 km) lies within 200 m of what they have ridden
+      const at = me || pinsOf(dateKey(now)).at(-1) || { lat: region().centre[0], lon: region().centre[1] }, gc = cellOf(at);
+      const head = `<p class="explored" id="explored">${esc(exploredText(coverage(exploredCellsNow(), gc), explored.km, gameCellKm(gc)))}</p>`;
+      coll.innerHTML = head + (rows.length ? rows.map(r => `<div class="card"><span>${esc(r.line)}: ${esc(r.a)} – ${esc(r.b)} · ${r.n} turer siste 14 dager</span></div>`).join("") : empty("Ingen strekninger ennå."));
     } else {
       const got = Object.keys(state.badges);
       coll.innerHTML = got.length ? got.map(id => `<div class="card"><span>${esc(badgeName(id))}</span></div>`).join("")
@@ -545,7 +547,7 @@ async function openCollection() {
 $("openCollection").onclick = openCollection;
 
 // ---------- Start ----------
-renderHeader(); drawTreasures(); drawStretches();
+renderHeader(); drawTreasures(); refreshExplore();
 const expired = ride && ride.state !== "ended" ? expireIfStale(ride, Date.now()) : null;
 if (expired?.state === "ended") finish(expired);   // left for over 10 min: score it as it was, then clear
 else if (ride && ride.state !== "ended") {
@@ -554,5 +556,8 @@ else if (ride && ride.state !== "ended") {
   following = true; primeToasts = true; ensureRarity();   // what was earned before the reload is not toasted again
   keepAwake(); await updateLive(); showRide();
 } else showStart();
+booted = true; if (glFailed) toLeaflet();
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
-window.__jakt = { poll, state: () => state, ride: () => ride, live: () => live, store, dropGps: () => { me = null; } };   // dropGps: tests only
+// Nothing on the map moves while the page is hidden (CSS animations are paused on html.away)
+document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("away", document.hidden));
+window.__jakt = { poll, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, dropGps: () => { me = null; } };   // dropGps, view: tests

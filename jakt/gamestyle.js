@@ -5,10 +5,10 @@
 export const PALETTE = {
   light: { background: "#f6efd9", forest: "#3faf52", park: "#7fd86d", water: "#38b6f5", ice: "#f4fbff", sand: "#f5dc8c", residential: "#efe5cf",
     building: "#e6d3bb", building3d: "#f4e7d5", motorway: "#ff7847", primary: "#ffa64a", secondary: "#ffd166", minor: "#ffffff", casing: "#d89d68",
-    text: "#2b2a26", halo: "#ffffff", haze: "rgba(224,226,222,0.68)" },
+    text: "#2b2a26", halo: "#ffffff", haze: "rgba(206,211,208,0.8)" },
   dark: { background: "#1c231f", forest: "#1f6d38", park: "#2d8c45", water: "#1a6db1", ice: "#c9d6de", sand: "#8a7440", residential: "#242b26",
     building: "#3a342c", building3d: "#4b443a", motorway: "#e8622b", primary: "#d98a2e", secondary: "#b99a3c", minor: "#4a514c", casing: "#121614",
-    text: "#eef2ef", halo: "#111614", haze: "rgba(14,18,16,0.64)" }
+    text: "#eef2ef", halo: "#111614", haze: "rgba(8,11,10,0.7)" }
 };
 // 3D buildings at this share of their real height: the game map is a board, not a city model
 export const BUILDING_HEIGHT = 0.5;
