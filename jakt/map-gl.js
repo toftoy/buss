@@ -4,8 +4,9 @@
 // Stops are coins, today's treasures bouncing chests. Same interface as map-leaflet.js.
 import { restyleOps, COIN_MINZOOM, LIGHT } from "./gamestyle.js";
 import { fogStrokes } from "./explore.js";
-import { moodPalette, parseColour } from "./ambience.js";
+import { moodPalette, parseColour, luminance } from "./ambience.js";
 import { createPrecip } from "./precip.js";
+import { streak } from "./trails.js";
 
 export const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 const PITCH = 35, STYLE_TIMEOUT_MS = 15000, CONTEXT_LOST_MS = 5000;
@@ -68,6 +69,27 @@ function cloudNoise(n) {
 export const litBusHtml = (b, o) => `<div class="rbus lit${o.rail ? " rail" : ""}" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">`
   + (b.bearing != null ? `<div class="arrow"><i class="beam"></i><i class="body"><i class="hl"></i><i class="hl r"></i><i class="tl"></i><i class="tl r"></i></i></div>` : "")
   + `<div class="b">${esc(o.line)}</div>${o.withMe ? `<span class="you" title="Du"></span>` : ""}</div>`;
+
+// The other buses' trails: a ribbon along the smoothed curve (trails.js streak) that tapers from `w` px
+// at the head to nothing at the tail, filled in one go (no dots where the steps join)
+const TRAIL_PILL_ZOOM = 15;   // MapLibre zoom where a trail's head shows its line number
+export function ribbon(pts, w) {
+  let len = 0; const at = [0];
+  for (let i = 1; i < pts.length; i++) at.push(len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const left = [], right = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+    const h = w / 2 * (0.12 + 0.88 * (len ? at[i] / len : 1)) ** 0.8, nx = -dy / L * h, ny = dx / L * h;
+    left.push([pts[i][0] + nx, pts[i][1] + ny]); right.push([pts[i][0] - nx, pts[i][1] - ny]);
+  }
+  const path = new Path2D(), e = pts.at(-1), [hx, hy] = [left.at(-1)[0] - e[0], left.at(-1)[1] - e[1]];
+  path.moveTo(left[0][0], left[0][1]);
+  for (const q of left) path.lineTo(q[0], q[1]);
+  path.arc(e[0], e[1], Math.hypot(hx, hy), Math.atan2(hy, hx), Math.atan2(hy, hx) - Math.PI, true);   // a round head
+  for (let i = right.length - 1; i >= 0; i--) path.lineTo(right[i][0], right[i][1]);
+  path.closePath();
+  return path;
+}
 
 export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = () => true }) {
   const ml = window.maplibregl;
@@ -190,24 +212,58 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   function drawTrails(project, tpr) {
     trailHeads = [];
     if (!trails?.heads.features.length) return;
-    const g = lights.glow, edge = Math.max(0, 0.55 - light.night * 0.55), segs = trails.segs.features.map(f => {
-      const [a, b] = f.geometry.coordinates;
-      return { p: project(a[1], a[0]), q: project(b[1], b[0]), a: f.properties.a, c: f.properties.c };
-    });
-    tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.lineCap = "round";
-    for (const [w, k, colour] of [[4.5, edge, "#1d2a33"], [11, 0.16 * g, null], [6.5, 0.3 * g, null], [2.5, g, null]]) {   // edge, glow (two soft passes), core
-      if (k <= 0) continue;
-      tx.lineWidth = w;
-      for (const s of segs) { tx.globalAlpha = Math.min(1, s.a * k); tx.strokeStyle = colour || s.c; tx.beginPath(); tx.moveTo(s.p[0], s.p[1]); tx.lineTo(s.q[0], s.q[1]); tx.stroke(); }
+    const g = lights.glow, day = Math.max(0, 1 - light.night), z = map.getZoom();
+    tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.lineJoin = "round";
+    // on screen, or not far off it: a point behind the camera (a tilted map) or far away would draw nonsense
+    const W = tx.canvas.width / tpr, H = tx.canvas.height / tpr, M = 2 * Math.max(W, H);
+    const runs = [];
+    for (const f of trails.lines.features) {
+      let run = [];
+      for (const [lo, la] of f.geometry.coordinates) {
+        const p = project(la, lo);
+        if (p[2] > 0 && p[0] > -M && p[0] < W + M && p[1] > -M && p[1] < H + M) run.push(p);
+        else { if (run.length >= 2) runs.push([f, run]); run = []; }
+      }
+      if (run.length >= 2) runs.push([f, run]);
     }
+    for (const [f, run] of runs) {
+      const pts = streak(run);
+      const { c, a0, a1 } = f.properties, [r, gg, b] = parseColour(c);
+      const tail = pts[0], head = pts.at(-1);
+      const grad = (k, col = [r, gg, b]) => {   // fades towards the tail
+        const q = tx.createLinearGradient(tail[0], tail[1], head[0], head[1]);
+        q.addColorStop(0, `rgba(${col},${a0 * k})`); q.addColorStop(1, `rgba(${col},${a1 * k})`);
+        return q;
+      };
+      // a soft glow (wider at night), the line-coloured body with a light shadow by day, a white core
+      tx.fillStyle = grad(0.16 + 0.22 * g); tx.fill(ribbon(pts, 6 + 6 * g));
+      if (day > 0) { tx.shadowColor = `rgba(20,28,40,${0.3 * day})`; tx.shadowBlur = 3 * tpr; tx.shadowOffsetY = 1 * tpr; }
+      tx.fillStyle = grad(1); tx.fill(ribbon(pts, 5));
+      tx.shadowColor = "transparent"; tx.shadowBlur = 0; tx.shadowOffsetY = 0;
+      tx.fillStyle = grad(0.95, day > 0.5 ? [255, 255, 255] : [Math.round(r + (255 - r) * 0.6), Math.round(gg + (255 - gg) * 0.6), Math.round(b + (255 - b) * 0.6)]);
+      tx.fill(ribbon(pts, 2));
+    }
+    // the heads: a glow, and zoomed in a small bus pill with the line number (a glowing dot further out)
+    tx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif"; tx.textAlign = "center"; tx.textBaseline = "middle";
     for (const f of trails.heads.features) {
-      const [lo, la] = f.geometry.coordinates, [x, y] = project(la, lo), c = f.properties.c;
+      const [lo, la] = f.geometry.coordinates, [x, y, w] = project(la, lo), { c, line } = f.properties;
+      if (!(w > 0)) continue;
       trailHeads.push({ x, y, f });
-      const halo = tx.createRadialGradient(x, y, 0, x, y, 13);
-      halo.addColorStop(0, c); halo.addColorStop(1, "rgba(0,0,0,0)");
-      tx.globalAlpha = 0.6 * g; tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, 13, 0, 2 * Math.PI); tx.fill();
-      tx.globalAlpha = 1; tx.fillStyle = c; tx.beginPath(); tx.arc(x, y, 4.5, 0, 2 * Math.PI); tx.fill();
-      if (edge > 0) { tx.globalAlpha = Math.min(1, edge * 1.4); tx.lineWidth = 1.5; tx.strokeStyle = "#1d2a33"; tx.stroke(); }
+      const R = 12 + 6 * g, halo = tx.createRadialGradient(x, y, 0, x, y, R);
+      const [hr, hg, hb] = parseColour(c);
+      halo.addColorStop(0, c); halo.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);   // no grey fringe
+      tx.globalAlpha = 0.35 + 0.4 * g; tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, R, 0, 2 * Math.PI); tx.fill(); tx.globalAlpha = 1;
+      if (z >= TRAIL_PILL_ZOOM) {
+        const text = String(line ?? ""), w = Math.max(18, tx.measureText(text).width + 10), h = 16;
+        if (day > 0) { tx.shadowColor = `rgba(20,28,40,${0.35 * day})`; tx.shadowBlur = 3 * tpr; tx.shadowOffsetY = 1 * tpr; }
+        tx.beginPath(); tx.roundRect(x - w / 2, y - h / 2, w, h, h / 2); tx.fillStyle = c; tx.fill();
+        tx.shadowColor = "transparent"; tx.shadowBlur = 0; tx.shadowOffsetY = 0;
+        tx.lineWidth = 1.5; tx.strokeStyle = "#fff"; tx.stroke();
+        tx.fillStyle = luminance(c) > 0.45 ? "#1d2430" : "#fff"; tx.fillText(text, x, y + 0.5);
+      } else {
+        tx.beginPath(); tx.arc(x, y, 4, 0, 2 * Math.PI); tx.fillStyle = c; tx.fill();
+        tx.lineWidth = 1.5; tx.strokeStyle = "#fff"; tx.stroke();
+      }
     }
     tx.globalAlpha = 1;
   }

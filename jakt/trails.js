@@ -6,10 +6,12 @@ export const TRAILS = {
   MAX_AGE_MS: 3 * 60000,   // a trail shows the last ~3 min
   MAX_PTS: 18,             // and at most this many positions
   NEAR_M: 4000,            // only buses within ~4 km of the ride's bus (or in view)
-  SAME_M: 4                // a bus that has not moved: its last point is refreshed, not repeated
+  SAME_M: 4,               // a bus that has not moved: its last point is refreshed, not repeated
+  BREAK_M: 400             // a jump longer than this between two polls is not drawn as a line: the trail breaks there
 };
-// A soft colour per line (the feed has no line colours): the same line always gets the same one
-const HUES = ["#ffd27a", "#7fd6ff", "#ff9bb3", "#a9f08a", "#c9a7ff", "#ffb470"];
+// A colour per line (the feed has no line colours): the same line always gets the same one. Clear,
+// mid-light hues: the edge of a white-cored streak by day, the glow at night
+const HUES = ["#f5a623", "#1fa8f0", "#f0568a", "#12b3a8", "#9a6bff", "#ff7a3d"];
 export function trailColour(line) {
   let h = 0;
   for (const ch of String(line || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -45,24 +47,52 @@ export function stepTrails(trails, vehicles, now, { skip = null, near = () => tr
 export const nearTo = (centre, bounds = null, m = TRAILS.NEAR_M) => p =>
   (!!centre && dist(centre, p) <= m) || (!!bounds && p.lat >= bounds.minLat && p.lat <= bounds.maxLat && p.lon >= bounds.minLon && p.lon <= bounds.maxLon);
 
-// GeoJSON for the map: one short line per step with its opacity `a` (old → faint), and a glowing head
-// per bus with { line, dest, c }. Only buses that have moved (two points or more: a bus that stands
-// still keeps one): no glowing dots for parked buses.
+// GeoJSON for the map: each bus's trail as one line (oldest point first) to be drawn as a smoothed,
+// tapering streak, with the opacity of its tail `a0` and its head `a1` by age; a jump of more than
+// BREAK_M between two polls breaks it into separate lines (no straight line across town). A glowing
+// head per bus with { line, dest, c }. Only buses that have moved (two points or more: a bus that
+// stands still keeps one): no glowing dots for parked buses.
 export function trailFeatures(trails, now, maxAgeMs = TRAILS.MAX_AGE_MS) {
-  const segs = [], heads = [];
+  const lines = [], heads = [];
+  const alpha = p => Math.round(Math.max(0.08, 1 - Math.max(0, Math.min(1, (now - p.t) / maxAgeMs))) * 100) / 100;
   for (const [id, tr] of trails) {
     const c = trailColour(tr.line), n = tr.pts.length;
     if (n < 2) continue;
+    let run = [tr.pts[0]];
+    const flush = () => {
+      if (run.length >= 2) lines.push({ type: "Feature", properties: { id, c, a0: Math.min(alpha(run[0]), 0.35), a1: alpha(run.at(-1)) },
+        geometry: { type: "LineString", coordinates: run.map(p => [p.lon, p.lat]) } });
+    };
     for (let i = 1; i < n; i++) {
-      const a = tr.pts[i - 1], b = tr.pts[i];
-      const age = Math.max(0, Math.min(1, (now - b.t) / maxAgeMs)), rank = i / (n - 1 || 1);
-      segs.push({ type: "Feature", properties: { c, a: Math.round(Math.max(0.08, Math.min(1 - age, rank)) * 100) / 100 },
-        geometry: { type: "LineString", coordinates: [[a.lon, a.lat], [b.lon, b.lat]] } });
+      if (dist(tr.pts[i - 1], tr.pts[i]) > TRAILS.BREAK_M) { flush(); run = []; }
+      run.push(tr.pts[i]);
     }
+    flush();
     const h = tr.pts.at(-1);
     heads.push({ type: "Feature", properties: { id, line: tr.line, dest: tr.dest || "", c }, geometry: { type: "Point", coordinates: [h.lon, h.lat] } });
   }
-  return { segs: { type: "FeatureCollection", features: segs }, heads: { type: "FeatureCollection", features: heads } };
+  return { lines: { type: "FeatureCollection", features: lines }, heads: { type: "FeatureCollection", features: heads } };
 }
 // Changes when what trailFeatures draws changes (so the map is not handed the same trails again)
 export const trailSig = trails => [...trails].filter(([, t]) => t.pts.length >= 2).map(([id, t]) => `${id}:${t.pts.length}:${t.pts[0].t}:${t.pts.at(-1).t}`).join();
+
+// A trail on screen: a centripetal Catmull-Rom curve through the projected points [[x, y], …] (through
+// every point, no corners cut short, no overshoot or loops), as points about 6 px apart
+export function streak(p) {
+  if (p.length < 3) return p;
+  const out = [p[0]], d = (a, b) => Math.sqrt(Math.max(1e-6, Math.hypot(b[0] - a[0], b[1] - a[1])));
+  for (let i = 0; i < p.length - 1; i++) {
+    const p0 = p[Math.max(0, i - 1)], p1 = p[i], p2 = p[i + 1], p3 = p[Math.min(p.length - 1, i + 2)];
+    const t01 = d(p0, p1), t12 = d(p1, p2), t23 = d(p2, p3);
+    // tangents (Barry–Goldman, centripetal), as cubic Bézier controls
+    const m1 = [0, 1].map(k => (p2[k] - p1[k]) + t12 * ((p1[k] - p0[k]) / t01 - (p2[k] - p0[k]) / (t01 + t12)));
+    const m2 = [0, 1].map(k => (p2[k] - p1[k]) + t12 * ((p3[k] - p2[k]) / t23 - (p3[k] - p1[k]) / (t12 + t23)));
+    const c1 = [p1[0] + m1[0] / 3, p1[1] + m1[1] / 3], c2 = [p2[0] - m2[0] / 3, p2[1] - m2[1] / 3];
+    const n = Math.max(2, Math.min(48, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 6)));
+    for (let j = 1; j <= n; j++) {
+      const t = j / n, u = 1 - t;
+      out.push([0, 1].map(k => u * u * u * p1[k] + 3 * u * u * t * c1[k] + 3 * u * t * t * c2[k] + t * t * t * p2[k]));
+    }
+  }
+  return out;
+}
