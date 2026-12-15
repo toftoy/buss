@@ -32,9 +32,20 @@ test("ride is pending until 30 s and 150 m of following, then confirmed and reco
   const { ride, events } = rideAlong(startRide(bus(60.39), 0), 6);
   assert.equal(events.indexOf("confirmed"), 3);
   assert.equal(ride.state, "confirmed");
-  assert.equal(ride.samples.length, 7, "from boarding: the pending steps count once confirmed");
+  assert.equal(ride.samples.length, 8, "from boarding (the check-in position, then the pending steps) once confirmed");
   assert.equal(ride.samples[0].lat, 60.39);
   assert.deepEqual(ride.early, []);
+});
+
+test("a late confirmation (tunnels, no GPS) still counts from where the bus was at check-in: the stops in between are passed", () => {
+  let ride = startRide(bus(60.39), 0), t = 0;
+  // GPS gone (a tunnel) from check-in at Stopp 0 until past Stopp 2: no following, no confirmation; then confirmed by Stopp 3
+  for (let lat = 60.3905; lat <= 60.4; lat += 0.0005) ride = stepRide(ride, { now: t += 10000, me: null, bus: bus(lat) }).ride;
+  assert.equal(ride.state, "pending");
+  for (let lat = 60.4005, i = 0; i < 8; i++, lat += 0.0005) ride = stepRide(ride, { now: t += 10000, me: { lat, lon: 5.3301 }, bus: bus(lat) }).ride;
+  assert.equal(ride.state, "confirmed");
+  assert.equal(ride.samples[0].lat, 60.39, "from the check-in");
+  assert.deepEqual(summarize(endRide(ride, t, "manual"), patterns).stops.map(x => x.id), ["S0", "S1", "S2", "S3"]);
 });
 
 test("while pending the ride is kept aside (early), not in samples; a ride never confirmed keeps none", () => {
