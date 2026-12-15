@@ -10,7 +10,7 @@ import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, cov
 import { glAvailable, createGlMap } from "./map-gl.js";
 import { createLeafletMap } from "./map-leaflet.js";
 import { lightOf, lightsOf, chipOf } from "./ambience.js";
-import { stepTrails, trailFeatures, nearTo } from "./trails.js";
+import { stepTrails, trailFeatures, trailSig, nearTo } from "./trails.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -98,7 +98,7 @@ function adoptMap() {
   coinSig = liveSig = chestSig = null; drawnSig = null;
   showMe(); markStale(); if (me && !(ride && following)) centreOnMe();
   drawTreasures(); refreshExplore(); drawRide();
-  ambience(); drawTrails();
+  showChip(); trailsDrawn = null; ambience(); drawTrails();   // the plain map (a fallback) has no chip, mood or trails
 }
 useMap(gameMap());
 // Jump to the player: once on the first fix (unless they already moved the map), and on the button
@@ -162,7 +162,8 @@ function onFix(p) {
     if (autoBlocked && !ride && $("region")) showStart(); else refreshRegionPicker();
   }
   pinHere(me); prefetchLandmarks(me);
-  if (Weather && Weather.cellOf(me.lat, me.lon).key !== wxCell) ambience();   // into another weather cell
+  const wa = weatherAt();
+  if (Weather && wa && Weather.cellOf(wa.lat, wa.lon).key !== wxCell) ambience();   // into another weather cell
   if (treasureSig() !== drawnSig) drawTreasures();   // first fix, a new day, or moved to another area
   markStale();
   if (ride) showRide();   // clears «Venter på GPS» at once
@@ -482,9 +483,10 @@ function drawRide() {
 const Weather = globalThis.Weather || null;
 let wx = null, wxCell = null, trails = new Map(), viewBounds = null;
 const wxFetcher = Weather?.createFetcher({ storage: (() => { try { return localStorage; } catch { return null; } })(), maxPerView: 2 });
+const weatherAt = () => (ride && lastBus) || me;   // the player's cell only (no weather before a position)
 async function ambience() {
   if (!Weather || document.hidden || !zen.hidden || mv.kind !== "gl") return;
-  const at = (ride && lastBus) || me;   // the player's cell only (no weather before a position)
+  const at = weatherAt();
   if (at) {
     const cell = Weather.cellOf(at.lat, at.lon), pt = { lat: at.lat, lon: at.lon, cell };
     if (cell.key !== wxCell) wx = null;
@@ -502,9 +504,13 @@ function showChip() {
   el.hidden = !c;
   if (c && el.textContent !== c.short) { el.textContent = c.short; el.setAttribute("aria-label", c.long); el.title = c.long; }
 }
+let trailsDrawn = null;   // what the map has: the map is only handed trails that changed
 function drawTrails() {
   if (!zen.hidden) return;   // zen: no map work; leaving zen draws them
-  mv.setTrails(ride && trails.size ? trailFeatures(trails, Date.now()) : null);
+  const sig = ride ? trailSig(trails) : "";
+  if (sig === trailsDrawn) return;
+  trailsDrawn = sig;
+  mv.setTrails(sig ? trailFeatures(trails, Date.now()) : null);
 }
 setInterval(ambience, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) ambience(); });
