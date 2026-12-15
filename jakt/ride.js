@@ -35,6 +35,9 @@ export function candidates(me, vehicles, myHeading = null, now = null) {
 
 export function startRide(vehicle, now) {
   return { id: `${now}-${vehicle.vehicleId}`, vehicleId: vehicle.vehicleId, line: vehicle.line, lineRef: vehicle.lineRef || "", dest: vehicle.dest, startedAt: now,
+    // where the bus was when the player checked in: the ride counts from there once confirmed, even when
+    // confirmation came late (tunnels without GPS, the app in the background, a lagging feed)
+    board: vehicle.lat != null && vehicle.lon != null ? { t: now, lat: vehicle.lat, lon: vehicle.lon, zen: false } : null,
     state: "pending", early: [], followMs: 0, followM: 0, misses: 0, lastMe: null, lastBus: null, lastBusUpdated: null, busSpeed: null, lastStepAt: null,
     busStillSince: null, frozenFrom: null, tunnelPassages: 0, zen: false, samples: [], endedAt: null, endReason: null };
 }
@@ -77,7 +80,7 @@ export function stepRide(ride, { now, me, bus, atTerminus, meNew = true }) {
     if (moved >= RIDE.STILL_M && moved !== Infinity) r.followM += moved;
     // From boarding: while pending, the steps near the bus are kept aside; confirmation makes them the ride's
     if (r.state === "pending") r.early = [...(r.early || []), { t: now, lat: bus.lat, lon: bus.lon, zen: r.zen }];
-    if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; r.samples = r.early; r.early = []; }
+    if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; r.samples = [...(r.board ? [r.board] : []), ...r.early]; r.early = []; }
   } else if (still || !me || !meNew) event = "uncertain";
   else {
     r.misses++; event = "miss";
