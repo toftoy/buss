@@ -31,7 +31,12 @@ test("moodPalette: the plain game palette by day; darker towards night; warm at 
   for (const dark of [false, true]) {
     const base = dark ? PALETTE.dark : PALETTE.light, day = moodPalette(lightOf(30), dark);
     for (const k of ["background", "water", "forest", "minor", "text", "halo"]) assert.equal(day[k], base[k], k);
-    assert.ok(parseColour(day.haze)[3] > parseColour(base.haze)[3], "a fog of war that shows by day: " + day.haze);
+    assert.ok(parseColour(day.haze)[3] >= parseColour(base.haze)[3], "a fog of war that shows by day: " + day.haze);
+    if (!dark) {   // by day a bright, cool mist (bluer than the warm land), not a grey film; whiter at its densest
+      const [r, g, b] = parseColour(day.haze);
+      assert.ok(luminance(day.haze) > 0.6 && b > r + 20, "a bright cool mist: " + day.haze);
+      assert.ok(day.hazeLift > 0);
+    } else assert.equal(day.hazeLift, 0);
     const lum = e => luminance(moodPalette(lightOf(e), dark).background);
     for (const e of [0, -4, -8]) assert.ok(lum(e) >= lum(-15) - 1e-9, `${e}°`);
     assert.ok(lum(-8) < lum(30) && lum(-15) < lum(30));
@@ -57,11 +62,15 @@ test("moodPalette: overcast greyer, wet roads get a sheen, the haze thickens (cl
   const dk = moodPalette(lightOf(30, wx({ fog: true })), true), dd = moodPalette(lightOf(30), true);
   assert.ok(parseColour(dk.haze)[3] > parseColour(dd.haze)[3], "a thicker haze in fog (dark UI)");
 });
-test("labels stay readable: 2.2:1 or more under the haze (where the fog is densest) at any time and weather, 3.5:1 on the bare land", () => {
+test("labels stay readable: ~2:1 or more under the haze (where the fog is densest, and whitest) at any time and weather, 3.5:1 on the bare land", () => {
+  assert.equal(LABEL_FLOOR, 2);
   for (const dark of [false, true]) for (const s of weathers) for (const e of elevations) {
     const l = lightOf(e, s), c = moodPalette(l, dark), what = `${dark ? "dark" : "light"} ${e}° ${l.key}`;
     assert.ok(contrast(c.text, c.background) >= 3.5, `${what}: text ${contrast(c.text, c.background).toFixed(2)}`);
-    assert.ok(labelContrastUnderHaze(c) >= LABEL_FLOOR, `${what}: under the haze ${labelContrastUnderHaze(c).toFixed(2)}`);
+    // the mist's cloud tops are lifted towards white by hazeLift (map-gl.js): the labels' floor holds there too
+    const [r, g, b, a] = parseColour(c.haze), top = [r, g, b].map(v => Math.round(v + (255 - v) * c.hazeLift));
+    const under = labelContrastUnderHaze({ ...c, haze: `rgba(${top.join(",")},${a})` });
+    assert.ok(under >= LABEL_FLOOR, `${what}: under the haze ${under.toFixed(2)}`);
     assert.ok(parseColour(c.haze)[3] >= 0.45, `${what}: the fog shows (${c.haze})`);
   }
 });

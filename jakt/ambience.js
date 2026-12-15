@@ -12,7 +12,8 @@ export const NIGHT = {
   text: "#e9edf3", minorText: "#b9c0cc", halo: "#0a0e15", haze: "rgba(7,12,26,0.62)"
 };
 const DUSK_WARM = "#f0a05a";          // golden hour / dusk light over the land
-const DUSK_HAZE = [196, 170, 184];    // the fog at dusk: a mauve mist
+const MIST = [206, 221, 243];         // the fog by day: a bright, airy white-blue cloud
+const DUSK_HAZE = [232, 200, 214];    // the fog at dusk: a rose-mauve mist
 const SHEEN = "#8ea7bd";              // wet streets: a cool sheen on the roads
 const LAND = ["background", "forest", "park", "water", "ice", "sand", "residential", "building", "building3d", "path", "plaza", "rail", "transit"];
 const ROADS = ["motorway", "primary", "secondary", "minor", "casing"];
@@ -81,33 +82,41 @@ export function moodPalette(light, dark = false) {
   c.minorText = pair[0] === base.text ? base.minorText : NIGHT.minorText;
   c.haze = rgba(hazeOf(light, base, c, dark));
   c.hazeLow = hazeLowOf(light);
+  c.hazeLift = luminance(c.text) < luminance(c.background) ? HAZE_LIFT : 0;
   return c;
 }
 function hazeOf(light, base, c, dark) {
-  // the haze takes the land's side: a pale mist (mauve at dusk) over a light land with dark labels, a
-  // blue-black one over a dark land with light labels, so it never greys the labels into the land
-  const b = parseColour(base.haze), n = parseColour(NIGHT.haze), lightLand = luminance(c.text) < luminance(c.background);
-  let col = b.slice(0, 3), a = b[3];
+  // The fog of war reads as mist, not a grey film: over a light land with dark labels a bright, airy
+  // white-blue cloud (rose-mauve at dusk) that pales and softens what lies under it; over a dark land
+  // with light labels a deep blue night mist. Thicker in fog and rain/snow. Labels under its densest
+  // part may read harder (that is the fog), but never below LABEL_FLOOR; the haze keeps alpha 0.4 or more.
+  const n = parseColour(NIGHT.haze), lightLand = luminance(c.text) < luminance(c.background);
+  let col, a;
   if (lightLand) {
-    if (light.dusk) col = col.map((v, i) => v + (DUSK_HAZE[i] - v) * 0.6 * light.dusk);
-    if (light.night) { const k = Math.min(1, light.night); col = col.map((v, i) => v + (DUSK_HAZE[i] - v) * 0.3 * k); }
-  } else { const k = dark ? light.night : 1; col = col.map((v, i) => v + (n[i] - v) * k); }
-  a += (n[3] - a) * light.night;
-  if (light.overcast) col = col.map(v => v * (1 - 0.06 * light.overcast));
-  // A fog of war that shows: by day a cooler, denser mist than the plain palette's (which almost
-  // vanished on the light land), at night blue-black; thicker still in fog and rain/snow. Labels under it
-  // may read harder (that is the fog), but never below LABEL_FLOOR; the haze keeps alpha 0.4 or more.
-  if (lightLand) col = col.map((v, i) => v + ([170, 184, 196][i] - v) * 0.5 * (1 - light.night));
-  let thick = Math.min(0.85, Math.max(a, 0.66) * (1 + (light.fog ? 0.25 : 0) + (light.wet ? 0.1 : 0)));
-  const ratio = alpha => labelContrastUnderHaze({ text: c.text, background: c.background, haze: rgba([...col, alpha]) });
+    col = MIST.slice(); a = 0.66;
+    if (light.dusk) col = col.map((v, i) => v + (DUSK_HAZE[i] - v) * 0.7 * light.dusk);
+    if (light.night) { const k = Math.min(1, light.night); col = col.map((v, i) => v + (DUSK_HAZE[i] - v) * 0.4 * k); }
+    if (light.overcast) col = col.map((v, i) => v + ([214, 222, 230][i] - v) * 0.35 * light.overcast);
+  } else {
+    const b = parseColour(base.haze), k = dark ? light.night : 1;
+    col = b.slice(0, 3).map((v, i) => v + (n[i] - v) * k); a = b[3] + (n[3] - b[3]) * light.night;
+    if (light.overcast) col = col.map(v => v * (1 - 0.06 * light.overcast));
+  }
+  let thick = Math.min(0.85, Math.max(a, 0.6) * (1 + (light.fog ? 0.25 : 0) + (light.wet ? 0.1 : 0)));
+  // the densest part of a pale mist is whiter still (map-gl.js lifts it by hazeLift there): the labels' floor counts that
+  const lift = lightLand ? HAZE_LIFT : 0, top = col.map(v => v + (255 - v) * lift);
+  const ratio = alpha => labelContrastUnderHaze({ text: c.text, background: c.background, haze: rgba([...top, alpha]) });
   while (thick > 0.4 && ratio(thick) < LABEL_FLOOR) thick -= 0.01;
   return [...col, Math.round(Math.max(0.4, thick) * 1000) / 1000];
 }
-// The lowest contrast of a street label under the haze (its peak, where the cloud texture is densest)
-export const LABEL_FLOOR = 2.2;
+// The lowest contrast of a street label under the haze (its peak, where the cloud texture is densest):
+// about 2:1, a label in the mist is meant to read harder than one in explored land
+export const LABEL_FLOOR = 2;
+// How much whiter a pale mist is where it is densest (its cloud tops), 0..1
+export const HAZE_LIFT = 0.45;
 // The fog's cloud texture varies the haze's alpha between hazeLow and 1 of its value: visible clouds
 // by day; the gaps close up in fog and rain (thicker fog without a denser peak over the labels)
-export const hazeLowOf = light => light.fog ? 0.85 : light.wet ? 0.74 : 0.62;
+export const hazeLowOf = light => light.fog ? 0.8 : light.wet ? 0.66 : 0.5;
 
 // How strongly the bus's lights and beam show (0.2 by day, 1 at night; also up in rain and fog),
 // how bright the other buses' trails glow, and how dense rain or snow is drawn (0: dry)

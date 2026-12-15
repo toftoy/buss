@@ -49,7 +49,7 @@ const CHEST_OPEN = `<svg viewBox="0 0 28 26" aria-hidden="true"><path d="M4 4l20
 function cloudNoise(n) {
   const out = new Float32Array(n * n);
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (const [cells, w] of [[4, 0.55], [8, 0.3], [16, 0.15]]) {
+  for (const [cells, w] of [[4, 0.45], [8, 0.27], [16, 0.16], [32, 0.12]]) {
     const g = Array.from({ length: cells * cells }, rnd), at = (i, j) => g[((j + cells) % cells) * cells + ((i + cells) % cells)];
     const sm = t => t * t * (3 - 2 * t);
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
@@ -146,15 +146,20 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   // explored area changed, and when the area changes; never on a timer of its own.
   // The haze is a cloud texture (value noise, made once; tinted again only when the mood changes),
   // fixed to the ground as the map pans, its alpha between pal.hazeLow and 1 of the haze's
-  const NOISE = 128, noise = cloudNoise(NOISE);
+  const NOISE = 256, noise = cloudNoise(NOISE);
   let hazeTile = null, hazeTileKey = null;
   function hazePattern() {
-    const key = pal.haze + "|" + pal.hazeLow;
+    const key = pal.haze + "|" + pal.hazeLow + "|" + pal.hazeLift;
     if (key !== hazeTileKey) {
       hazeTileKey = key;
       const [r, g, b] = parseColour(pal.haze), t = document.createElement("canvas"); t.width = t.height = NOISE;
       const x = t.getContext("2d"), img = x.createImageData(NOISE, NOISE), lo = pal.hazeLow;
-      for (let i = 0; i < noise.length; i++) { const k = i * 4; img.data[k] = r; img.data[k + 1] = g; img.data[k + 2] = b; img.data[k + 3] = Math.round(255 * (lo + (1 - lo) * noise[i])); }
+      // a pale mist is whiter where it is densest (cloud tops), a dark one stays its colour
+      const lift = pal.hazeLift || 0;
+      for (let i = 0; i < noise.length; i++) {
+        const k = i * 4, n = noise[i], w = lift * n;
+        img.data[k] = r + (255 - r) * w; img.data[k + 1] = g + (255 - g) * w; img.data[k + 2] = b + (255 - b) * w; img.data[k + 3] = Math.round(255 * (lo + (1 - lo) * n));
+      }
       x.putImageData(img, 0, 0);
       hazeTile = fx.createPattern(t, "repeat");
     }
@@ -173,6 +178,10 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   const precip = createPrecip(rain, el);
   const fx = fog.getContext("2d"), tx = top.getContext("2d");
   let ahead = null;   // [[lat, lon], …] or null
+  // The player sees the land around them: a soft clearing in the fog at the blue dot and at the ride's
+  // bus (only drawn, never stored as explored)
+  const vision = { me: null, bus: null };
+  const VISION_M = 140;
   let explore = { lines: [], dots: [] }, extra = { lines: [], dots: [] }, fogVersion = 0, fogSig = null;
   const stats = { draws: 0, ms: 0, lastMs: 0, points: 0 };
   // The other buses' trails (trails.js trailFeatures) on the top canvas, above the fog: the life the ride
@@ -232,8 +241,8 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     const project = m?.length === 16 && ws > 0 ? (lat, lon) => {
       const x = (lon + 180) / 360 * ws, y = (0.5 - Math.log(Math.tan(Math.PI / 4 + lat * D / 2)) / (2 * Math.PI)) * ws;
       const w = m[3] * x + m[7] * y + m[15];
-      return [(m[0] * x + m[4] * y + m[12]) / w, (m[1] * x + m[5] * y + m[13]) / w];
-    } : (lat, lon) => { const p = map.project([lon, lat]); return [p.x, p.y]; };
+      return [(m[0] * x + m[4] * y + m[12]) / w, (m[1] * x + m[5] * y + m[13]) / w, w];   // w <= 0: behind the camera
+    } : (lat, lon) => { const p = map.project([lon, lat]); return [p.x, p.y, 1]; };
     const t0 = performance.now();
     // the route ahead, crisp (full resolution), dotted in the line colour
     const tw = cv.width, th = cv.height, tpr = tw / W;
@@ -253,7 +262,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     fx.globalCompositeOperation = "source-over"; fx.globalAlpha = 1;
     fx.clearRect(0, 0, fog.width, fog.height);
     if (map.getZoom() + 1 < FOG_MIN_ZOOM) { stats.draws++; return; }   // zoomed far out: no fog
-    const pat = hazePattern(), ws0 = tr?.worldSize || 512, S = 2 * NOISE;   // one tile = 256 fog px = 512 CSS px
+    const pat = hazePattern(), ws0 = tr?.worldSize || 512, S = 2 * NOISE;   // one tile = 512 fog px = 1024 CSS px
     const ox = -((c.lng + 180) / 360 * ws0) * pr + fw / 2, oy = -((0.5 - Math.log(Math.tan(Math.PI / 4 + c.lat * D / 2)) / (2 * Math.PI)) * ws0) * pr + fh / 2;
     try { pat.setTransform(new DOMMatrix([2, 0, 0, 2, ((ox % S) + S) % S, ((oy % S) + S) % S])); } catch {}
     fx.globalAlpha = parseColour(pal.haze)[3]; fx.fillStyle = pat; fx.fillRect(0, 0, fog.width, fog.height); fx.globalAlpha = 1;
@@ -278,6 +287,14 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     for (const [k, a] of [[1.7, 0.12], [1.4, 0.25], [1.18, 0.45], [1, 1]]) {   // a feathered edge: wider, fainter passes first (and the upscaling)
       fx.globalAlpha = a;
       for (const { r, p } of paths) { fx.lineWidth = 2 * r * k; fx.stroke(p); }
+    }
+    for (const v of [vision.me, vision.bus]) {
+      if (!v) continue;
+      const [x, y, w] = project(v.lat, v.lon), r = radiusAt(y, VISION_M);
+      if (!(w > 0) || x < -r || y < -r || x > W + r || y > H + r) continue;
+      const g = fx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, "rgba(0,0,0,1)"); g.addColorStop(0.45, "rgba(0,0,0,0.95)"); g.addColorStop(1, "rgba(0,0,0,0)");
+      fx.globalAlpha = 1; fx.fillStyle = g; fx.beginPath(); fx.arc(x, y, r, 0, 2 * Math.PI); fx.fill();
     }
     const ms = performance.now() - t0;
     stats.draws++; stats.ms += ms; stats.lastMs = ms; stats.points = points;
@@ -354,11 +371,15 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     getZoom: () => map.getZoom() + 1,
     setView: (p, z) => map.jumpTo({ center: [p.lon, p.lat], zoom: z - 1 }),
     setMe(p) {
+      const v = p ? { lat: p.lat, lon: p.lon } : null;
+      if (v?.lat !== vision.me?.lat || v?.lon !== vision.me?.lon) { vision.me = v; fogVersion++; drawFog(); }
       if (p) { meMarker.setLngLat([p.lon, p.lat]); if (!meShown) { meMarker.addTo(map); meShown = true; } }
       else if (meShown) { meMarker.remove(); meShown = false; }
     },
     setMeStale(stale) { meMarker.getElement().classList.toggle("stale", !!stale); },   // no fresh fix: grey
     setBus(b, o) {
+      const v = b ? { lat: b.lat, lon: b.lon } : null;
+      if (v?.lat !== vision.bus?.lat || v?.lon !== vision.bus?.lon) { vision.bus = v; fogVersion++; drawFog(); }
       if (!b) { busMarker?.remove(); busMarker = null; busKey = null; return; }
       if (!busMarker) busMarker = marker("").setLngLat([b.lon, b.lat]).addTo(map);
       const key = [o.line, o.colour, b.bearing, o.withMe].join("|");
@@ -382,7 +403,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
         stopMarkers.set(k, m.setLngLat([s.lon, s.lat]).addTo(map));
       }
     },
-    clearRide() { setData("ride", empty()); setAhead(null); for (const m of stopMarkers.values()) m.remove(); stopMarkers.clear(); busMarker?.remove(); busMarker = null; busKey = null; },
+    clearRide() { setData("ride", empty()); setAhead(null); if (vision.bus) { vision.bus = null; fogVersion++; drawFog(); } for (const m of stopMarkers.values()) m.remove(); stopMarkers.clear(); busMarker?.remove(); busMarker = null; busKey = null; },
     // Keep the bus centred and the next stop in view: zoom out only as far as needed, never in
     follow(at, nx) {
       if (nx && !inView(nx, 0.15)) {
