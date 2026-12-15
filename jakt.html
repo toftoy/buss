@@ -53,6 +53,7 @@ header h1 { font: 700 22px/1 var(--display); margin: 0; flex: 1; }
 #zen[hidden] { display: none; }
 html.zen, html.zen body { background: #000; }
 #zen .z1 { font: 600 15px var(--body); } #zen .z2 { font-size: 12px; color: #333; }
+#zen #zenHint { max-width: 280px; text-align: center; margin-top: 16px; }
 #collection { position: fixed; inset: 0; background: var(--bg); z-index: 1500; display: flex; flex-direction: column; }
 #collection header { justify-content: space-between; }
 .tabs { display: flex; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
@@ -158,7 +159,7 @@ html.zen .chest .ch-b, html.away .chest .ch-b, html.away .rstop.next { animation
 </div>
 <section class="panel" id="panel" aria-live="polite"></section>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
-<div id="zen" hidden><div class="z1" id="zenLine"></div><div class="z2">Hold fingeren på skjermen i 2 sekunder for å gå ut</div></div>
+<div id="zen" hidden><div class="z1" id="zenLine"></div><div class="z2">Hold fingeren på skjermen i 2 sekunder for å gå ut</div><div class="z2" id="zenHint" hidden>Helt svart skjerm: legg Bussjakt på Hjem-skjermen (Del › Legg til på Hjem-skjerm) og åpne den derfra</div></div>
 <script type="module" src="jakt/ui.js"></script>
 </body>
 </html>

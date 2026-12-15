@@ -478,16 +478,41 @@ function showZen(on) {
   zen.hidden = !on;
   document.documentElement.classList.toggle("zen", on);
   themeMetas.forEach(m => { m.content = on ? "#000000" : m.dataset.normal; });
+  if (!on) exitFullscreen();   // leaving zen, or the ride ended during it
+}
+// Full screen with zen, where the browser allows it (Android, desktop). It must be asked for in the tap
+// itself, before anything is awaited. iPhone browsers have no full screen for pages: there, the game
+// opened from the Home Screen already fills the screen, and the zen screen says how to get there.
+const standalone = () => matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+const canFullscreen = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+let zenFullscreen = false;
+function enterFullscreen() {
+  if (standalone() || fsElement() || !canFullscreen()) return;
+  const el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  try {
+    const p = req.call(el, { navigationUI: "hide" });
+    zenFullscreen = true;
+    p?.catch?.(() => { zenFullscreen = false; });   // refused: zen works without it
+  } catch { zenFullscreen = false; }
+}
+function exitFullscreen() {
+  if (!zenFullscreen) return;
+  zenFullscreen = false;
+  if (!fsElement()) return;   // already left with the system's own gesture
+  try { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {}); } catch {}
 }
 let holdTimer = null;
 async function enterZen() {
   if (!ride) return;
+  enterFullscreen();   // first: only allowed straight from the tap
   zenNote = null;
   ride = setZen(ride, true);
   zenStart = { samples: ride.samples.length };
   await store.setActive(ride);
   if (!ride) return;
   $("zenLine").textContent = `${ride.line} mot ${ride.dest} · zen · +25 %`;
+  $("zenHint").hidden = standalone() || canFullscreen();
   showZen(true);
 }
 async function leaveZen() {

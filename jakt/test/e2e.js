@@ -70,6 +70,9 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   await page.getByText("27 mot Stopp 4 · zen · +25 %").waitFor();
   // the whole page and the browser bars (theme-color) go black in zen mode
   assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [true, ["#000000", "#000000"]]);
+  // where the browser allows it, zen also goes full screen (from the same tap); no home-screen hint then
+  await page.waitForFunction(() => !!document.fullscreenElement);
+  assert.equal(await page.locator("#zenHint").isVisible(), false);
   for (let i = 0; i < 24; i++) { lat += 0.0005; await context.setGeolocation({ latitude: lat, longitude: 5.3301 }); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
   // a short tap does nothing, a 2 s hold leaves zen mode
   await page.mouse.click(200, 300);
@@ -77,6 +80,7 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   await page.mouse.move(200, 300); await page.mouse.down(); await page.clock.runFor(2100); await page.mouse.up();
   await page.getByText("Mens du var i zen:").waitFor();
   assert.deepEqual(await page.evaluate(() => [document.documentElement.classList.contains("zen"), [...document.querySelectorAll('meta[name="theme-color"]')].map(m => m.content)]), [false, ["#ffffff", "#171e1b"]]);
+  await page.waitForFunction(() => !document.fullscreenElement);   // and leaves full screen with zen
   // spec: «Mens du var i zen: 6 strekninger, 2 nye kort, 1 skatt, +48 poeng med +25 %»
   await page.getByText(/^Mens du var i zen: \d+ strekning(er)?, \d+ (nytt|nye) kort, \d+ skatt(er)?, \+\d+ poeng med \+25 %$/).waitFor();
   await page.getByRole("button", { name: "Gå av" }).click();
