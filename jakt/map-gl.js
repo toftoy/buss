@@ -15,6 +15,7 @@ const FOG_MIN_ZOOM = 10;   // Leaflet scale: further out the corridors are a few
 // blurs its edge for free, and a phone fills 1/16 of the pixels of a 2x canvas
 const FOG_SCALE = 0.5;
 const LANDMARK_MINZOOM = 12;   // MapLibre zoom (one less than Leaflet's for the same scale)
+const COIN_NEAR_ZOOM = 15.5;  // further out the coins are drawn smaller
 const COIN_MAX = 150;          // coin markers at most (the nearest to the centre of the view)
 const BOUNCE_EVERY_MS = 60000; // the chests hop at most once a minute
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -389,6 +390,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   const COIN_TEXT = { "coin-grey": "ikke samlet ennå", "coin-common": "kortet er ditt", "coin-uncommon": "kortet er ditt (uvanlig)", "coin-rare": "kortet er ditt (sjelden)" };
   function placeCoins() {
     const want = new Map();
+    el.classList.toggle("coins-far", loaded && map.getZoom() < COIN_NEAR_ZOOM);
     if (loaded && map.getZoom() >= COIN_MINZOOM) {
       const b = map.getBounds(), padLat = (b.getNorth() - b.getSouth()) * 0.15, padLon = (b.getEast() - b.getWest()) * 0.15, c = map.getCenter();
       const inside = coinData.filter(f => { const [lo, la] = f.geometry.coordinates; return la >= b.getSouth() - padLat && la <= b.getNorth() + padLat && lo >= b.getWest() - padLon && lo <= b.getEast() + padLon; });
