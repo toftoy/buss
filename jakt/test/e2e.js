@@ -437,6 +437,163 @@ t("bus map: Skyss by default; another area from the panel or a link, with its ow
   assert.equal(overpass, 1);   // tunnels: fetched once for Skyss, then cached; never for other areas
 });
 
+// --- bus map follow mode: a shared link (?bussid=) for bus B4 on line 4, driving north past 5 stops ---
+// feed: { lat, status, gone } is read on every vehicles poll; the trip's real-time calls are fixed
+async function routeFollow(page, feed) {
+  await page.route(/tile\.openstreetmap|fonts\.g|cdnjs|unpkg/, r => r.abort());   // registered first: later routes win
+  await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
+  await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
+  await page.route("**/overpass-api.de/**", r => r.fulfill({ json: { elements: [] } }));
+  const now = Date.now(), min = 60000, iso = t => new Date(t).toISOString();
+  // Stopp 0 and 1 passed, Stopp 2 next; expected times 1 min behind the timetable
+  const calls = stops.map((s, i) => {
+    const exp = now + (i - 1.5) * 3 * min, passed = i < 2;
+    return { order: i + 1, stopPoint: { name: s.name }, aimedArrivalTime: iso(exp - min), expectedArrivalTime: iso(exp), aimedDepartureTime: iso(exp - min), expectedDepartureTime: iso(exp),
+      actualArrivalTime: passed ? iso(exp) : null, actualDepartureTime: passed ? iso(exp) : null };
+  });
+  const journey = { serviceJourney: { id: "SJ4" }, vehicleId: "B4", vehicleStatus: "IN_PROGRESS", cancellation: false, originName: "Stopp 0", destinationName: "Stopp 4", calls };
+  const counts = { vehicles: 0, timetables: 0 };
+  await page.route("**/realtime/v2/vehicles/graphql", r => {
+    const q = JSON.parse(r.request().postData()).query;
+    if (q.includes("timetables(")) {
+      counts.timetables++;
+      const data = {};
+      for (const [, alias, ref] of q.matchAll(/(t\d+): timetables\(codespaceId: "\w+", lineRef: "([^"]+)"\)/g)) data[alias] = ref === "SKY:Line:4" ? [journey] : [];
+      return r.fulfill({ json: { data } });
+    }
+    counts.vehicles++;
+    r.fulfill({ json: { data: { vehicles: feed.gone ? [] : [
+      { vehicleId: "B4", destinationName: "Stopp 4", originName: "Stopp 0", bearing: 0, delay: 60, lastUpdated: new Date().toISOString(), vehicleStatus: feed.status || "IN_PROGRESS",
+        serviceJourney: { id: "SJ4" }, monitoredCall: { order: 3, vehicleAtStop: false }, line: { lineRef: "SKY:Line:4", publicCode: "4" }, location: { latitude: feed.lat, longitude: 5.33 } },
+      { vehicleId: "X1", destinationName: "Sentrum", bearing: 90, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
+        line: { lineRef: "SKY:Line:12", publicCode: "12" }, location: { latitude: 60.395, longitude: 5.335 } }] } } });
+  });
+  await page.route("**/journey-planner/v3/graphql", r => {
+    const b = JSON.parse(r.request().postData());
+    if (b.variables?.id === "SKY:Line:4") return r.fulfill({ json: { data: { line: { ...lineJson.data.line, publicCode: "4" } } } });
+    r.fulfill({ json: { data: {} } });
+  });
+  return counts;
+}
+// Where the shared bus is on the map, relative to the map's middle (px), and the zoom
+const busOffset = page => page.evaluate(() => {
+  const p = map.latLngToContainerPoint(markers.get(keyOf(followBus())).getLatLng()), s = map.getSize();
+  return { dx: Math.round(p.x - s.x / 2), dy: Math.round(p.y - s.y / 2), zoom: map.getZoom() };
+});
+const centred = page => page.waitForFunction(() => {
+  const v = followBus(), m = v && markers.get(keyOf(v)); if (!m) return false;
+  const p = map.latLngToContainerPoint(m.getLatLng()), s = map.getSize();
+  return Math.abs(p.x - s.x / 2) < 4 && Math.abs(p.y - s.y / 2) < 4;
+}, null, { timeout: 5000 });
+const PHONE = { viewport: { width: 390, height: 844 } };
+
+t("bus map follow: a shared link centres the bus at street level, follows it on each poll, a pan stops it until «Følg bussen»", async ({ page, url }) => {
+  const feed = { lat: 60.3925 };
+  const counts = await routeFollow(page, feed);
+  await page.goto(url + "index.html?bussid=B4&region=SKY");
+  const card = page.locator("#buswin.followcard");
+  await card.getByText("mot Stopp 4").waitFor();
+  await centred(page);
+  const o = await busOffset(page);
+  assert.ok(o.zoom >= 15 && o.zoom <= 16, "street level: " + o.zoom);
+  // the panel gives way on a phone: the map fills the screen, and the card leaves most of it visible
+  assert.equal(await page.locator("#panel").isVisible(), false);
+  const box = await card.boundingBox();
+  assert.ok(box.height < 844 * 0.32, "compact card: " + box.height);
+  assert.ok(await page.locator(".bus.followed").isVisible(), "the shared bus stands out");
+  // the bus moves: on the next poll the map follows
+  feed.lat = 60.3940; await page.evaluate(() => poll());
+  await page.waitForFunction(() => Math.abs(markers.get(keyOf(followBus())).getLatLng().lat - 60.394) < 1e-6);
+  await centred(page);
+  // a hand on the map stops following and offers «Følg bussen»
+  assert.equal(await page.locator("#followBtn").isVisible(), false);
+  await page.mouse.move(200, 250); await page.mouse.down(); await page.mouse.move(150, 200, { steps: 5 }); await page.mouse.move(120, 150, { steps: 5 }); await page.mouse.up();
+  await page.locator("#followBtn").waitFor();
+  await page.waitForTimeout(1000);   // the drag's inertia settles
+  const before = await busOffset(page);
+  feed.lat = 60.3955; await page.evaluate(() => poll());
+  await page.waitForFunction(() => Math.abs(markers.get(keyOf(followBus())).getLatLng().lat - 60.3955) < 1e-6);
+  await page.waitForTimeout(1200);
+  const after = await busOffset(page);
+  assert.ok(Math.abs(after.dx - before.dx) < 3 && after.dy < before.dy - 50, "not following: " + JSON.stringify([before, after]));
+  await page.locator("#followBtn").click();
+  await centred(page);
+  assert.equal(await page.locator("#followBtn").isVisible(), false);
+  // zooming keeps the bus in the middle
+  await page.locator(".leaflet-control-zoom-out").click();
+  await page.waitForTimeout(600);
+  await centred(page);
+  assert.equal(await page.locator("#followBtn").isVisible(), false);
+  // no extra polling: timetables once at start (the bus's line rides along in that request)
+  assert.ok(counts.timetables <= 2, "timetable requests: " + counts.timetables);
+}, PHONE);
+
+t("bus map follow: the compact card shows status, next stop and ETA; &stopp= gives «Fremme ved»; it expands to all stops and the details", async ({ page, url }) => {
+  await routeFollow(page, { lat: 60.3925 });
+  await page.goto(url + "index.html?bussid=B4&region=SKY&stopp=Stopp%203");
+  const card = page.locator("#buswin.followcard");
+  await card.getByText(/^Fremme ved Stopp 3 ca\. \d\d:\d\d/).waitFor();
+  const text = await card.innerText();
+  assert.match(text, /I rute/);
+  assert.match(text, /Neste stopp\s+Stopp 2\s+ca\. \d\d:\d\d/);
+  assert.match(text, /Endestopp\s+Stopp 4\s+ca\. \d\d:\d\d/);
+  assert.match(text, /om \d+ min/);
+  assert.doesNotMatch(text, /Turer i dag/);   // details only when expanded
+  // the sharer's stop is marked on the map
+  await page.locator(".my-stop", { hasText: "Stopp 3" }).waitFor();
+  await card.getByRole("button", { name: /Stopp og flere detaljer/ }).click();
+  await card.getByText("Kommende stopp").waitFor();
+  assert.deepEqual(await card.locator(".stops li").evaluateAll(l => l.map(li => [li.children[1].textContent, li.className])),
+    [["Stopp 2", ""], ["Stopp 3", "mine"], ["Stopp 4", ""]]);
+  await card.getByText("Turer i dag").waitFor();
+  assert.ok(await card.getByRole("button", { name: "Del denne bussen" }).isVisible());
+  const big = await card.boundingBox();
+  assert.ok(big.height > 400, "expanded: " + big.height);
+  await card.getByRole("button", { name: /Færre detaljer/ }).click();
+  await card.getByText("Kommende stopp").waitFor({ state: "detached" });
+  // × leaves follow mode: the panel comes back
+  await card.getByRole("button", { name: /Avslutt følging/ }).click();
+  await page.locator("#panel").waitFor();
+  assert.equal(await page.locator("#buswin").isVisible(), false);
+}, PHONE);
+
+t("bus map follow: an unknown stop falls back; a missing, vanished or finished bus gets a clear message", async ({ page, url }) => {
+  const feed = { lat: 60.3925, gone: true };
+  await routeFollow(page, feed);
+  await page.goto(url + "index.html?bussid=B4&region=SKY&stopp=Nowhere");
+  const card = page.locator("#buswin.followcard");
+  await card.getByText("Finner ikke bussen akkurat nå").waitFor();
+  feed.gone = false; await page.evaluate(() => poll());
+  await card.getByText("Fant ikke «Nowhere» blant stoppene på denne turen.").waitFor();
+  assert.match(await card.innerText(), /Neste stopp\s+Stopp 2/);
+  feed.gone = true; await page.evaluate(() => poll());
+  await card.getByText("Bussen sender ikke posisjon akkurat nå").waitFor();
+  assert.match(await card.innerText(), /Sist sett kl\. \d\d:\d\d/);
+  feed.gone = false; feed.status = "COMPLETED"; await page.evaluate(() => poll());
+  await card.getByText("Bussen er fremme").waitFor();
+}, PHONE);
+
+t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries &stopp=", async ({ page, url }) => {
+  await routeFollow(page, { lat: 60.3925 });
+  await page.goto(url + "index.html");
+  await page.waitForFunction(() => vehicles.has("B4|4"));
+  await page.evaluate(() => { window.__shared = []; navigator.share = d => { window.__shared.push(d); return Promise.resolve(); }; openBus("B4|4"); });
+  const win = page.locator("#buswin");
+  assert.equal(await win.evaluate(w => w.classList.contains("followcard")), false);   // the full window, as before
+  await win.getByText("Turer i dag").waitFor();
+  await win.getByText("1 pågår", { exact: false }).waitFor();
+  await win.getByRole("button", { name: "Del denne bussen" }).click();
+  const sel = win.getByLabel("Hvor går du av?");
+  assert.deepEqual(await sel.locator("option").evaluateAll(o => o.map(x => x.value)), ["", "Stopp 2", "Stopp 3", "Stopp 4"]);
+  await sel.selectOption("Stopp 3");
+  await page.evaluate(() => poll());   // a re-render keeps the choice
+  await win.getByRole("button", { name: "Del lenken" }).click();
+  const shared = await page.evaluate(() => window.__shared);
+  assert.equal(shared.length, 1);
+  assert.match(shared[0].url, /\?bussid=B4&region=SKY&stopp=Stopp%203$/);
+  assert.match(shared[0].text, /^Jeg er på buss 4 mot Stopp 4\. Fremme ved Stopp 3 ca\. \d\d:\d\d\. Følg bussen her:$/);
+});
+
 t("page: a stale ride from yesterday still scores yesterday's treasures (no pins: last sample's area)", async env => {
   const { page } = env, pos = { lat: 60.3905 };
   await checkInAndConfirm(env, pos);

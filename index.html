@@ -163,6 +163,45 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 .buswin .go { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); padding: 8px 12px; cursor: pointer; }
 @media (max-width: 720px) { .buswin { position: fixed; top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 82vh; border-radius: 14px 14px 0 0;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); } }
+/* Follow mode (a shared link, ?bussid=): the map follows the shared bus, with a compact card below it */
+.bus.followed { width: 46px; height: 46px; }
+.bus.followed .b { inset: 5px; font-size: 16px; border-width: 3px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 35%, transparent), 0 2px 8px rgba(0,0,0,.45); }
+.bus.followed .arrow::before { border-width: 0 8px 10px; top: -5px; }
+@media (prefers-reduced-motion: no-preference) {
+  .bus.followed::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 3px solid var(--c); animation: pulse 2s ease-out infinite; pointer-events: none; }
+  @keyframes pulse { from { transform: scale(.8); opacity: .8; } to { transform: scale(1.9); opacity: 0; } }
+}
+body.following-mode .bus:not(.followed) { opacity: .45; }
+body.following-mode .bus.minor:not(.followed) { opacity: .3; }
+.my-stop { background: var(--panel); color: var(--fg); border: 2px solid var(--fg); font: 700 12px var(--body); box-shadow: none; padding: 2px 7px; }
+.followbtn { position: absolute; left: 50%; transform: translateX(-50%); bottom: 24px; z-index: 1002; font: 700 15px var(--body); border: 0; border-radius: 999px;
+  background: var(--fg); color: var(--panel); padding: 11px 20px; box-shadow: 0 3px 12px rgba(0,0,0,.3); cursor: pointer; }
+.buswin.followcard { gap: 10px; }
+.followcard .eta { font: 700 19px/1.2 var(--display); }
+.followcard .eta .nw { white-space: nowrap; }
+.followcard .eta small { font: 600 13px var(--body); color: var(--muted); margin-left: 4px; }
+.followcard .rows { display: grid; grid-template-columns: max-content 1fr auto; gap: 3px 10px; margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; align-items: baseline; }
+.followcard .rows dt { color: var(--muted); font-size: 13px; }
+.followcard .rows dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.followcard .rows .t { text-align: right; font-weight: 700; }
+.followcard .msg { font-size: 14px; }
+.followcard .msg b { display: block; font: 700 17px/1.2 var(--display); margin-bottom: 2px; }
+.followcard .more { font: 600 13px var(--body); border: 0; background: none; color: var(--muted); padding: 2px 0; cursor: pointer; text-align: left; }
+.stops { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.stops li { display: grid; grid-template-columns: 46px 1fr auto; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.stops li.mine { font-weight: 700; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.stops li.now { font-weight: 600; }
+.stops .lt { color: var(--late); font-size: 11px; font-weight: 600; }
+.sharepick { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.sharepick label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+.sharepick select { font: 14px var(--body); padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+@media (max-width: 720px) {
+  body.following-mode { grid-template-rows: 1fr; }
+  body.following-mode #panel { display: none; }
+  .buswin.followcard { max-height: 30vh; padding-top: 12px; }
+  .buswin.followcard.expanded { max-height: 72vh; }
+  .followbtn { bottom: calc(var(--cardh, 0px) + 14px); }
+}
 .map-toast { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; max-width: min(90%, 360px); box-shadow: 0 2px 10px rgba(0,0,0,.15); }
 .tunnel-label { background: var(--panel); color: var(--tunnel); border: 1px solid var(--tunnel); font: 600 11px var(--body); box-shadow: none; padding: 1px 6px; }
 .tunnel-label::before { display: none; }
@@ -245,6 +284,7 @@ label.toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; co
 </aside>
 <main>
   <aside class="buswin" id="buswin" role="dialog" aria-labelledby="bwTitle" hidden></aside>
+  <button type="button" class="followbtn" id="followBtn" hidden>Følg bussen</button>
   <div id="map" role="region" aria-label="Kart over Bergen med busser"></div>
   <div id="game" role="region" aria-label="Bergen som spillby med busser" hidden></div>
   <div id="map3d" role="region" aria-label="3D-kart over Bergen med busser" hidden></div>
@@ -345,7 +385,8 @@ const SITUATIONS_MS = 2 * 60 * 1000;
 // ---------- Small helpers ----------
 const byCode = (a, b) => String(a).localeCompare(String(b), "nb", { numeric: true });
 const colorIdx = code => myLines.find(l => l.code === code)?.c;
-const colorFor = code => { const i = colorIdx(code); return i == null ? "var(--other)" : `var(--c${i})`; };
+// The shared bus in follow mode gets a strong colour even when its line isn't one of "Mine linjer"
+const colorFor = code => { const i = colorIdx(code); return i != null ? `var(--c${i})` : follow?.active && code != null && code === follow.code ? "var(--me)" : "var(--other)"; };
 const isMine = code => myLines.some(l => l.code === code);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const store = {
@@ -406,11 +447,15 @@ let myLines = (() => {
 const lineCodes = () => myLines.map(l => l.code).sort(byCode);
 let active = new Set((store.get(rk("bb.active"), lineCodes()) || []).filter(isMine));
 let showAll = !!store.get(rk("bb.all"), !IS_SKY);
-// A shared link (?bussid=…) points at one bus: always show it, and open it once it appears in the feed
+// A shared link (?bussid=…) points at one bus: always show it, and follow it on the map (follow mode).
+// &stopp= is where the sharer gets off (a stop name, or its order on the trip).
 const sharedId = (new URLSearchParams(location.search).get("bussid") || "").trim() || null;
-let sharedState = sharedId ? "waiting" : "done";   // waiting → (missing) → done
+const sharedStop = (new URLSearchParams(location.search).get("stopp") || "").trim() || null;
+// active: the follow card replaces the panel (phones) · following: the map keeps the bus centred
+// found: seen at least once · polled: the feed has answered once · lastSeen: { pos, t } of the last report
+const follow = sharedId ? { active: true, following: true, found: false, polled: false, expanded: false, allStops: false, code: null, lastSeen: null } : null;
 const VIEWS = ["map", "diagram", "game", "3d"];
-let view = VIEWS.includes(store.get("bb.view", "map")) ? store.get("bb.view", "map") : "map";
+let view = sharedId ? "map" : VIEWS.includes(store.get("bb.view", "map")) ? store.get("bb.view", "map") : "map";
 const vehicles = new Map();   // key -> vehicle (latest seen, kept a while if it vanished inside a tunnel)
 const history = new Map();    // key -> { pos, movedAt, prevPos, lastUpd, track: [{ p, t }] }
 const routes = new Map();     // line code -> route | { error }
@@ -858,15 +903,15 @@ function locateMe() {
 // at = { stopPos, busPos } for a bus standing at a stop: the same round icon, but drawn beside the stop
 // (away from the stop sign and its name) with a short line pointing at it. The offset is in pixels,
 // so it stays the same at every zoom level.
-function iconFor(v, fav, stale, g, mo, trip, at) {
+function iconFor(v, fav, stale, g, mo, trip, at, followed) {
   const code = v.line?.publicCode ?? "?";
   const tun = g && !g.overdue;
   const bearing = tun ? g.heading : v.bearing;
   const hasBearing = typeof bearing === "number" && !isNaN(bearing);
-  const size = fav ? 34 : 22;
+  const size = followed ? 46 : fav ? 34 : 22;
   let ax = size / 2, ay = size / 2, lead = "";
   if (at) {
-    const R = fav ? 30 : 21;                           // icon centre to the stop, px
+    const R = followed ? 38 : fav ? 30 : 21;           // icon centre to the stop, px
     const u = stopOffsetDir(at.stopPos, at.busPos, v.bearing);
     ax -= u[0] * R; ay -= u[1] * R;
     lead = `<i class="lead" style="left:${ax}px;top:${ay}px;width:${R - size / 2 + 2}px;transform:rotate(${Math.atan2(u[1], u[0])}rad)"></i>`;
@@ -874,7 +919,7 @@ function iconFor(v, fav, stale, g, mo, trip, at) {
   return L.divIcon({
     className: "",
     iconSize: [size, size], iconAnchor: [ax, ay], popupAnchor: [size / 2 - ax, -ay],
-    html: `<div class="bus ${fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip?.waiting ? "wait" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
+    html: `<div class="bus ${followed ? "followed" : fav ? "" : "minor"} ${stale && !tun ? "stale" : ""} ${tun ? "tun" : ""} ${mo?.state === "queue" ? "queue" : ""} ${trip?.waiting ? "wait" : ""}" style="--c:${colorFor(code)};--r:${hasBearing ? bearing : 0}deg">
       ${lead}${hasBearing ? '<div class="arrow"></div>' : ""}<div class="b">${esc(code)}</div></div>`
   });
 }
@@ -921,10 +966,12 @@ function renderMap(now) {
     // A bus standing at a stop is drawn beside it (away from the stop sign and its name)
     const docked = mo?.state === "stop" && mo.stopPos && !trip.waiting;
     const pos = docked ? mo.stopPos : displayPos(v, g);
+    const followed = follow?.active && v.vehicleId === sharedId;
     let m = markers.get(key);
     if (!m) { m = L.marker(pos, { zIndexOffset: fav ? 1000 : 0, keyboard: fav }).addTo(map); markers.set(key, m); }
     else m.setLatLng(pos);
-    m.setIcon(iconFor(v, fav, stale, g, mo, trip, docked ? { stopPos: mo.stopPos, busPos: posOf(v) } : null));
+    m.setZIndexOffset(followed ? 5000 : fav ? 1000 : 0);
+    m.setIcon(iconFor(v, fav, stale, g, mo, trip, docked ? { stopPos: mo.stopPos, busPos: posOf(v) } : null, followed));
     if (m.getPopup()) m.setPopupContent(popupFor(v, g, now)); else m.bindPopup(popupFor(v, g, now));
   }
   for (const [key, m] of markers) if (!seen.has(key)) { map.removeLayer(m); markers.delete(key); }
@@ -940,6 +987,7 @@ function renderMap(now) {
     layer._bbColor = colorIdx(code);
     routeLayers.set(code, layer);
   }
+  renderFollowMap(now);
 }
 
 // ---------- Network map (metro style) ----------
@@ -2116,13 +2164,15 @@ function render() {
   liveCache.t = 0;
   renderChips();
   renderDepartures(now);
-  if (busKey) renderBus(now);
+  if (follow?.active) renderFollow(now);
+  else if (busKey) renderBus(now);
   const favs = renderList(now);
   renderMap(now);
   if (view === "diagram") renderDiagram(now);
   if (view === "game") window.GameView?.update(now);
   if (view === "3d") window.View3D?.update(now);
-  if (!fitted && favs.length && view === "map") {
+  if (follow?.active) followTick();
+  if (!fitted && !sharedId && favs.length && view === "map") {
     fitted = true;
     map.fitBounds(L.latLngBounds(favs.map(v => displayPos(v, tunnelGuess(v, now)))).pad(0.15), { maxZoom: 14 });
   }
@@ -2187,8 +2237,8 @@ async function poll() {
       if (!g || g.overdue) { vehicles.delete(key); history.delete(key); }
     }
     for (const code of lineCodes()) if (active.has(code)) loadRoute(code);
+    if (follow) follow.polled = true;
     render();
-    openShared();
     const inService = [...vehicles.values()].filter(v => !tripInfo(v, now).hidden).length;
     setStatus(`Oppdatert ${new Date().toLocaleTimeString("nb-NO")} · ${inService} busser i trafikk`, "ok");
   } catch (e) {
@@ -2327,11 +2377,20 @@ function toJourney(code, j) {
     aimedDep: tOf(first.aimedDepartureTime), expDep: tOf(first.expectedDepartureTime) ?? tOf(first.aimedDepartureTime),
     started: !!first.actualDepartureTime || calls.some(c => c.actualArrivalTime || c.actualDepartureTime),
     finished: !!last.actualArrivalTime || j.vehicleStatus === "COMPLETED",
-    expArr: tOf(last.expectedArrivalTime) ?? tOf(last.aimedArrivalTime)
+    expArr: tOf(last.expectedArrivalTime) ?? tOf(last.aimedArrivalTime),
+    // every stop with its real-time times (expected, and actual once passed), for the follow card
+    calls: calls.map(c => ({
+      order: c.order, name: c.stopPoint?.name || "",
+      aimed: tOf(c.aimedArrivalTime) ?? tOf(c.aimedDepartureTime),
+      expected: tOf(c.expectedArrivalTime) ?? tOf(c.expectedDepartureTime),
+      actual: tOf(c.actualArrivalTime) ?? tOf(c.actualDepartureTime),
+      departed: !!c.actualDepartureTime
+    }))
   };
 }
 async function loadTimetables() {
   const codes = lineCodes().filter(c => active.has(c));
+  if (follow?.active && follow.code && !codes.includes(follow.code)) codes.push(follow.code);   // the shared bus's line rides along
   if (!codes.length) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); return; }
   const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
@@ -2452,9 +2511,14 @@ const OCCUPANCY = {
 const occText = o => OCCUPANCY[String(o || "").toLowerCase().replace(/_/g, "")] || null;
 function openBus(key) {
   if (!vehicles.has(key)) return;
-  busKey = key;
-  map.closePopup();
   const v = vehicles.get(key), code = v.line?.publicCode;
+  map.closePopup();
+  if (follow?.active) {
+    // The shared bus's details open in the follow card; any other bus leaves follow mode
+    if (v.vehicleId === sharedId) { follow.expanded = true; renderFollow(Date.now()); return; }
+    endFollow();
+  }
+  busKey = key;
   if (code && !etByLine.has(code)) loadExtraEt(code);
   const win = document.getElementById("buswin");
   win.hidden = false;
@@ -2462,7 +2526,11 @@ function openBus(key) {
   win.querySelector(".x")?.focus();
 }
 function closeBus() { busKey = null; document.getElementById("buswin").hidden = true; }
-document.addEventListener("keydown", e => { if (e.key === "Escape" && busKey) closeBus(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (follow?.active) { if (follow.expanded) { follow.expanded = false; renderFollow(Date.now()); } }
+  else if (busKey) closeBus();
+});
 async function loadExtraEt(code) {
   const cached = extraEt.get(code);
   if (cached && Date.now() - cached.t < TIMETABLES_MS) return;
@@ -2503,6 +2571,13 @@ function sparkline(samples, now) {
     <text x="${W - 4}" y="${H - 2}" text-anchor="end">nå</text>
   </svg>`;
 }
+// What the bus is doing now, for the window's header
+function busState(v, now) {
+  const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), det = detourOf(v);
+  return det && !trip.waiting ? { cls: "queue", text: `Omkjøring via ${det.via}` + (mo ? ` · ${motionText(mo)}` : "") }
+    : g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
+    : mo ? { cls: mo.state === "queue" ? "queue" : "", text: motionText(mo) } : { cls: "", text: "Underveis" };
+}
 function renderBus(now) {
   const win = document.getElementById("buswin");
   const v = vehicles.get(busKey);
@@ -2510,12 +2585,22 @@ function renderBus(now) {
     win.innerHTML = `<header><div></div><h2 id="bwTitle">Bussen er ikke lenger i trafikk</h2><button class="x" aria-label="Lukk">×</button></header>`;
     win.querySelector(".x").onclick = closeBus; return;
   }
-  const code = v.line?.publicCode ?? "?", h = history.get(busKey);
-  const g = tunnelGuess(v, now), mo = motionOf(v, now, g), trip = tripInfo(v, now), d = delayInfo(v.delay);
-  const det = detourOf(v);
-  const state = det && !trip.waiting ? { cls: "queue", text: `Omkjøring via ${det.via}` + (mo ? ` · ${motionText(mo)}` : "") }
-    : g && !g.overdue ? { cls: "tun", text: tunnelText(g) } : trip.waiting ? { cls: "wait", text: waitText(trip) }
-    : mo ? { cls: mo.state === "queue" ? "queue" : "", text: motionText(mo) } : { cls: "", text: "Underveis" };
+  const code = v.line?.publicCode ?? "?", state = busState(v, now), top = win.scrollTop;
+  win.innerHTML = `
+    <header>
+      <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
+      <div style="min-width:0"><h2 id="bwTitle">mot ${esc(v.destinationName || "ukjent")}</h2><div class="state ${state.cls}">${esc(state.text)}</div></div>
+      <button class="x" aria-label="Lukk bussvinduet">×</button>
+    </header>
+    ${busBody(v, now)}`;
+  win.scrollTop = top;
+  win.querySelector(".x").onclick = closeBus;
+  bindBusActs(win, v);
+}
+// The full details of a bus (the sections below the header), shared by the bus window and the expanded follow card
+function busBody(v, now) {
+  const key = keyOf(v), code = v.line?.publicCode ?? "?", h = history.get(key);
+  const trip = tripInfo(v, now), d = delayInfo(v.delay), mo = motionOf(v, now, tunnelGuess(v, now));
   const lastRep = h?.lastUpd ?? Date.parse(v.lastUpdated);
   const occ = occText(v.occupancyStatus);
   const trips = tripsOf(v.vehicleId);
@@ -2531,12 +2616,8 @@ function renderBus(now) {
     return `<li class="${st}"><span>${esc(clock(j.aimedDep))}</span><span class="mini" style="--c:${colorFor(j.code)}">${esc(j.code)}</span>
       <span class="rt" title="${esc(j.origin)} – ${esc(j.dest)}">${esc(j.origin)} → ${esc(j.dest)}</span><span>${esc(tail)}</span></li>`;
   }).join("");
-  win.innerHTML = `
-    <header>
-      <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
-      <div style="min-width:0"><h2 id="bwTitle">mot ${esc(v.destinationName || "ukjent")}</h2><div class="state ${state.cls}">${esc(state.text)}</div></div>
-      <button class="x" aria-label="Lukk bussvinduet">×</button>
-    </header>
+  const picking = sharePick.open && sharePick.key === key, shareStops = picking ? stopsForShare(v) : [];
+  return `
     <section><h3>Nå</h3><dl>
       ${row("Forsinkelse", d.text ? `<span class="delay ${d.cls}">${esc(d.text)}</span>` : "")}
       ${row("Fart", mo && mo.kmh != null ? esc(`${Math.round(mo.kmh)} km/t (snitt siste ${fmtAge(mo.span * 1000)})`) : "")}
@@ -2561,17 +2642,38 @@ function renderBus(now) {
       ${row("Selskap", v.operator?.name ? esc(v.operator.name) : v.operator?.operatorRef ? esc(v.operator.operatorRef) : "")}
       ${row("Linje", esc(`${code}${v.line?.lineName ? " " + v.line.lineName : ""}`))}
     </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>
-    <div class="acts"><button class="go" type="button">Vis på kartet</button>
-    ${v.vehicleId ? `<button class="go share" type="button">Del denne bussen</button>` : ""}</div>`;
-  win.querySelector(".x").onclick = closeBus;
-  win.querySelector(".go").onclick = () => focusVehicle(busKey);
-  const sh = win.querySelector(".share");
-  if (sh) sh.onclick = () => shareBus(v);
+    <div class="acts"><button class="go showmap" type="button">${follow?.active ? "Følg bussen" : "Vis på kartet"}</button>
+    ${v.vehicleId ? `<button class="go share" type="button" aria-expanded="${picking}">Del denne bussen</button>` : ""}</div>
+    ${picking ? `<div class="sharepick"><label>Hvor går du av? <select class="pickstop">
+        <option value="">Ikke oppgi stopp</option>
+        ${shareStops.map(c => `<option value="${esc(c.name)}"${c.name === sharePick.stop ? " selected" : ""}>${esc(c.name)}${callTime(c) ? ` · ca. ${esc(clock(callTime(c)))}` : ""}</option>`).join("")}
+      </select></label>
+      <div class="note" style="margin:0">Den du deler med ser bussen på kartet og når den er ventet fremme ved stoppet.</div>
+      <button class="go doshare" type="button">Del lenken</button></div>` : ""}`;
 }
-function shareUrl(v) { return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}`; }
-async function shareBus(v) {
-  const url = shareUrl(v), code = v.line?.publicCode ?? "";
-  const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}. Følg bussen her:`;
+function bindBusActs(win, v) {
+  win.querySelector(".showmap").onclick = () => follow?.active ? resumeFollow() : focusVehicle(keyOf(v));
+  const sh = win.querySelector(".share");
+  if (sh) sh.onclick = () => {
+    if (!stopsForShare(v).length) { shareBus(v); return; }   // no real-time stops for the trip: share without a stop
+    const key = keyOf(v);
+    sharePick = { key, open: !(sharePick.open && sharePick.key === key), stop: sharePick.key === key ? sharePick.stop : "" };
+    renderWin();
+  };
+  const sel = win.querySelector(".pickstop");
+  if (sel) sel.onchange = () => { sharePick.stop = sel.value; };
+  const go = win.querySelector(".doshare");
+  if (go) go.onclick = () => { const stop = sharePick.stop || null; sharePick.open = false; renderWin(); shareBus(v, stop); };
+}
+const renderWin = () => { const now = Date.now(); if (follow?.active) renderFollow(now); else if (busKey) renderBus(now); };
+let sharePick = { key: null, open: false, stop: "" };   // the «Hvor går du av?» picker, kept across re-renders
+function shareUrl(v, stop) {
+  return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}${stop ? `&stopp=${encodeURIComponent(stop)}` : ""}`;
+}
+async function shareBus(v, stop) {
+  const url = shareUrl(v, stop), code = v.line?.publicCode ?? "";
+  const c = stop ? stopsForShare(v).find(x => x.name === stop) : null, t = c && callTime(c);
+  const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}.${stop ? ` Fremme ved ${stop}${t ? " ca. " + clock(t) : ""}.` : ""} Følg bussen her:`;
   if (navigator.share) {
     try { await navigator.share({ title: `Buss ${code}`, text, url }); return; }
     catch (e) { if (e.name === "AbortError") return; }
@@ -2579,15 +2681,220 @@ async function shareBus(v) {
   try { await navigator.clipboard.writeText(url); toast("Lenken er kopiert."); }
   catch { prompt("Kopier lenken:", url); }
 }
-function openShared() {
-  if (sharedState === "done") return;
-  const key = [...vehicles.keys()].find(k => vehicles.get(k).vehicleId === sharedId);
-  if (key) { sharedState = "done"; focusVehicle(key); openBus(key); return; }
-  if (sharedState === "waiting") {
-    sharedState = "missing";
-    toast(`Finner ikke buss ${sharedId} akkurat nå. Den kan være i en tunnel eller ute av trafikk. Siden fortsetter å lete.`);
-  }
+
+// ---------- Follow mode (a shared link) ----------
+// The receiver sees the shared bus centred on the map, followed as it moves, with a compact card:
+// where it is going, its status, the next stop and when it is expected at the sharer's stop and at
+// the end. All times are the real-time (ET) times of the trip; nothing is guessed from the timetable.
+// Panning by hand stops following («Følg bussen» resumes); zooming keeps the bus centred.
+function followBus() {
+  if (!sharedId) return null;
+  const list = [...vehicles.values()].filter(v => v.vehicleId === sharedId);
+  return list.sort((a, b) => (Date.parse(b.lastUpdated) || 0) - (Date.parse(a.lastUpdated) || 0))[0] || null;
 }
+// The trip the bus is on now, from the real-time timetables of its line
+function journeyOf(v) {
+  const all = [...etByLine.values(), ...[...extraEt.values()].map(x => x.journeys)].flat();
+  const sj = v.serviceJourney?.id;
+  return (sj && all.find(j => j.sj === sj)) || tripsOf(v.vehicleId).find(j => j.started && !j.finished) || null;
+}
+// Where on its trip the bus is: idx = the next stop (or the stop it stands at), from the stops it has
+// passed (actual times) and the bus's own "monitored call"
+function tripProgress(j, v) {
+  const calls = j?.calls || [];
+  if (!calls.length) return null;
+  let idx = 0;
+  calls.forEach((c, i) => { if (c.departed || (c.actual != null && calls.slice(i + 1).some(n => n.actual != null))) idx = i + 1; });
+  const mc = v?.monitoredCall, mi = mc?.order != null ? calls.findIndex(c => c.order === mc.order) : -1;
+  if (mi > idx) idx = mi;
+  const here = calls[idx];
+  const atStop = !!here && ((mi === idx && mc.vehicleAtStop === true) || (here.actual != null && !here.departed));
+  return { calls, idx, atStop, done: idx >= calls.length || (idx === calls.length - 1 && here.actual != null) };
+}
+const callTime = c => c.actual ?? c.expected ?? null;   // real-time only: no expected time, no time shown
+// Find the sharer's stop on the trip: by order (a number) or by name (exact, then the start of the name)
+function matchStop(calls, q) {
+  if (!q) return -1;
+  if (/^\d+$/.test(q)) { const i = calls.findIndex(c => String(c.order) === q); if (i >= 0) return i; }
+  const n = norm(q); if (!n) return -1;
+  const i = calls.findIndex(c => norm(c.name) === n);
+  return i >= 0 ? i : calls.findIndex(c => { const m = norm(c.name); return m && (m.startsWith(n) || n.startsWith(m)); });
+}
+// The stops still ahead on the bus's trip, for the share picker
+function stopsForShare(v) {
+  const pr = tripProgress(journeyOf(v), v);
+  return pr && !pr.done ? pr.calls.slice(pr.idx + (pr.atStop ? 1 : 0)) : [];
+}
+const inMin = (t, now) => { const m = Math.round((t - now) / 60000); return m <= 0 ? "nå" : m < 60 ? `om ${m} min` : ""; };
+function renderFollow(now) {
+  const win = document.getElementById("buswin"), top = win.scrollTop;
+  win.hidden = false;
+  win.classList.add("followcard");
+  win.classList.toggle("expanded", follow.expanded);
+  const v = followBus();
+  busKey = v ? keyOf(v) : null;
+  if (v) follow.code = v.line?.publicCode ?? follow.code;
+  const code = follow.code ?? "?";
+  const head = (title, state) => `<header>
+      <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
+      <div style="min-width:0"><h2 id="bwTitle">${esc(title)}</h2>${state ? `<div class="state ${state.cls}">${esc(state.text)}</div>` : ""}</div>
+      <button class="x" aria-label="Avslutt følging og vis alle busser" title="Avslutt følging">×</button>
+    </header>`;
+  const msg = (b, text) => `<div class="msg" role="status"><b>${esc(b)}</b>${esc(text)}</div>`;
+  const ls = follow.lastSeen;
+  let html;
+  if (!v) {
+    const title = ls?.dest ? `mot ${ls.dest}` : `Buss ${sharedId}`;
+    html = head(title, null) + (!follow.polled ? msg("Leter etter bussen …", "")
+      : ls?.done ? msg("Turen er ferdig", `Bussen kom fram til ${ls.dest || "endestoppet"}${ls.arr ? ` kl. ${clock(ls.arr)}` : ""}.`)
+      : follow.found ? msg("Bussen sender ikke posisjon akkurat nå", `Sist sett kl. ${clock(ls.t)}. Den kan være i en tunnel uten GPS-dekning, eller ute av trafikk. Siden leter videre.`)
+      : msg("Finner ikke bussen akkurat nå", "Den kan være i en tunnel uten GPS-dekning, eller ikke i trafikk. Siden leter videre hvert 10. sekund."));
+  } else {
+    const j = journeyOf(v), pr = tripProgress(j, v), d = delayInfo(v.delay), st = busState(v, now);
+    const lastRep = history.get(keyOf(v))?.lastUpd ?? Date.parse(v.lastUpdated);
+    const done = v.vehicleStatus === "COMPLETED" || j?.finished || pr?.done || atTerminus(v);
+    const arr = j ? (j.calls?.at(-1) && callTime(j.calls.at(-1))) ?? j.expArr : null;
+    follow.lastSeen = { pos: displayPos(v, tunnelGuess(v, now)), t: lastRep, dest: v.destinationName, done, arr };
+    const state = { cls: st.cls, text: [!done && st.cls !== "wait" ? d.text : "", st.text].filter(Boolean).join(" · ") };
+    let body;
+    if (done) body = msg("Bussen er fremme", `Turen til ${v.destinationName || j?.dest || "endestoppet"} er ferdig${arr ? ` (kl. ${clock(arr)})` : ""}.`);
+    else if (now - lastRep > GONE_MS) body = msg(`Ingen posisjon på ${fmtAge(now - lastRep)}`, "Bussen kan være ute av trafikk. Siden leter videre.");
+    else if (!pr) body = `<div class="note" style="margin:0">${etLoaded && !(follow.code && !etByLine.has(follow.code) && !extraEt.has(follow.code)) ? "Fant ingen sanntidstider for denne turen." : "Henter stopp og tider …"}</div>`;
+    else {
+      const next = pr.calls[pr.idx], last = pr.calls.at(-1);
+      const mi = matchStop(pr.calls, sharedStop), mine = mi >= 0 ? pr.calls[mi] : null;
+      const tcell = c => { const t = callTime(c); return t ? `ca. ${clock(t)}` : ""; };
+      let eta = "";
+      if (sharedStop && !mine) eta = `<div class="note" style="margin:0">Fant ikke «${esc(sharedStop)}» blant stoppene på denne turen.</div>`;
+      else if (mine && mi >= pr.idx) { const t = callTime(mine);
+        eta = `<div class="eta">Fremme ved ${esc(mine.name)}${t ? ` <span class="nw">ca. ${esc(clock(t))}</span><small>${esc(inMin(t, now))}</small>` : ""}</div>`; }
+      else if (mine) eta = `<div class="eta">Har passert ${esc(mine.name)}${mine.actual ? `<small>kl. ${esc(clock(mine.actual))}</small>` : ""}</div>`;
+      body = `${eta}<dl class="rows">
+          <dt>${pr.atStop ? "Ved stopp nå" : "Neste stopp"}</dt><dd>${esc(next.name)}</dd><span class="t">${esc(pr.atStop ? "" : tcell(next))}</span>
+          ${next !== last ? `<dt>Endestopp</dt><dd>${esc(last.name)}</dd><span class="t">${esc(tcell(last))}</span>` : ""}
+        </dl>`;
+    }
+    let stops = "";
+    if (follow.expanded && pr && !done) {
+      const rest = pr.calls.slice(pr.idx), mi = matchStop(pr.calls, sharedStop), shown = follow.allStops ? rest : rest.slice(0, 5);
+      stops = `<section><h3>Kommende stopp</h3><ul class="stops">${shown.map((c, k) => {
+        const t = callTime(c), late = t && c.aimed ? Math.round((t - c.aimed) / 60000) : 0;
+        const cls = pr.idx + k === mi ? "mine" : k === 0 && pr.atStop ? "now" : "";
+        return `<li class="${cls}"><span>${t ? esc(clock(t)) : "–"}</span><span>${esc(c.name)}</span><span class="lt">${late >= 2 ? `+${late} min` : ""}</span></li>`;
+      }).join("")}</ul>${rest.length > 5 ? `<button class="more allstops" type="button">${follow.allStops ? "Vis færre stopp" : `Vis alle ${rest.length} gjenværende stopp`}</button>` : ""}
+      <div class="note">Forventede tider fra sanntidsdataene.</div></section>`;
+    }
+    html = head(`mot ${v.destinationName || j?.dest || "ukjent"}`, state) + body
+      + `<button class="more toggle" type="button" aria-expanded="${follow.expanded}">${follow.expanded ? "▴ Færre detaljer" : "▾ Stopp og flere detaljer"}</button>`
+      + (follow.expanded ? stops + busBody(v, now) : "");
+  }
+  win.innerHTML = html;
+  win.scrollTop = top;
+  win.querySelector(".x").onclick = endFollow;
+  const tg = win.querySelector(".toggle");
+  if (tg) tg.onclick = () => { follow.expanded = !follow.expanded; if (!follow.expanded) win.scrollTop = 0; renderFollow(Date.now()); if (follow.following) followTick(); };
+  const all = win.querySelector(".allstops");
+  if (all) all.onclick = () => { follow.allStops = !follow.allStops; renderFollow(Date.now()); };
+  if (v && follow.expanded) bindBusActs(win, v);
+  setCardH();
+}
+// The part of the map (px from the bottom) the card covers on a phone; 0 beside the map on a desktop
+function coveredBottom() {
+  const win = document.getElementById("buswin");
+  if (win.hidden) return 0;
+  const m = document.getElementById("map").getBoundingClientRect(), c = win.getBoundingClientRect();
+  if (c.left > m.left + 20) return 0;
+  return Math.max(0, Math.min(m.height * 0.8, m.bottom - c.top));
+}
+function setCardH() { document.querySelector("main").style.setProperty("--cardh", coveredBottom() + "px"); }
+// Put the bus in the middle of the map, or of the part above the card when the card covers the middle
+function centreOn(ll, zoom, animate) {
+  const size = map.getSize(), visible = size.y - coveredBottom();
+  const dy = size.y / 2 > visible - 70 ? size.y / 2 - visible / 2 : 0;
+  const target = map.unproject(map.project(ll, zoom).add([0, dy]), zoom);
+  if (zoom === map.getZoom() && map.project(map.getCenter(), zoom).distanceTo(map.project(target, zoom)) < 3) return;
+  map.setView(target, zoom, { animate, pan: { duration: 0.9 } });
+}
+function followPos(v) {
+  const m = markers.get(keyOf(v));
+  return m ? m.getLatLng() : L.latLng(displayPos(v, tunnelGuess(v, Date.now())));
+}
+// After each render: the first time the bus shows up, go to it at street level; then keep it centred
+function followTick() {
+  const v = followBus();
+  if (v && view === "map") {
+    if (!follow.found) {
+      follow.found = true;
+      const code = v.line?.publicCode;
+      if (code) {
+        loadRoute(code);   // its route and stops on the map (cached for days, like a chosen line)
+        if (etLoaded && !etByLine.has(code)) loadTimetables();   // its stops and times, in the request the page already makes
+      }
+      centreOn(followPos(v), 16, false);
+    } else if (follow.following) centreOn(followPos(v), map.getZoom(), true);
+  }
+  updateFollowBtn();
+}
+function setZoomModes() {
+  // While following, zooming (wheel, pinch, double tap) stays around the middle of the map, where the bus is
+  const c = follow?.active && follow.following ? "center" : true;
+  map.options.scrollWheelZoom = map.options.touchZoom = map.options.doubleClickZoom = c;
+}
+function updateFollowBtn() {
+  document.getElementById("followBtn").hidden = !(follow?.active && follow.found && !follow.following && followBus() && view === "map");
+}
+function resumeFollow() {
+  if (!follow?.active) return;
+  follow.following = true;
+  setZoomModes();
+  const v = followBus();
+  if (v) { if (view !== "map") setView("map"); centreOn(followPos(v), Math.max(map.getZoom(), 15), true); }
+  updateFollowBtn();
+}
+function stopFollowing() {
+  if (!follow?.active || !follow.following) return;
+  follow.following = false;
+  setZoomModes();
+  updateFollowBtn();
+}
+// Leave follow mode: the page works as usual (the panel comes back; the bus stays on the map)
+function endFollow() {
+  if (!follow?.active) return;
+  follow.active = follow.following = false;
+  document.body.classList.remove("following-mode");
+  const win = document.getElementById("buswin");
+  win.classList.remove("followcard", "expanded");
+  win.hidden = true; busKey = null;
+  setZoomModes(); updateFollowBtn(); setCardH();
+  followLayer.clearLayers(); followLayerKey = "";
+  map.invalidateSize();
+  render();
+}
+// The shared bus's route, the sharer's stop and (while the bus is missing) where it was last seen
+const followLayer = L.layerGroup().addTo(map);
+let followLayerKey = "";
+function renderFollowMap(now) {
+  if (!follow?.active) return;
+  const v = followBus(), code = follow.code, r = code ? routes.get(code) : null;
+  const quays = allPatterns(r).flatMap(p => p.quays);
+  const qi = sharedStop ? matchStop(quays, sharedStop) : -1, stop = qi >= 0 ? quays[qi] : null;
+  const ghost = !v && follow.lastSeen ? follow.lastSeen : null;
+  const key = [code, !!r?.poly, routeLayers.has(code), stop?.name, ghost ? ghost.pos.join() + ghost.t : ""].join("|");
+  if (key === followLayerKey) return;
+  followLayerKey = key;
+  followLayer.clearLayers();
+  const me = getComputedStyle(document.documentElement).getPropertyValue("--me").trim() || "#2563eb";
+  if (r?.poly && !routeLayers.has(code)) L.polyline(regularPatterns(r).map(p => p.poly), { color: me, weight: 4, opacity: .45, interactive: false }).addTo(followLayer);
+  if (stop) L.circleMarker(stop.pos, { radius: 7, color: "#fff", weight: 3, fillColor: me, fillOpacity: 1 })
+    .bindTooltip(stop.name, { permanent: true, direction: "right", className: "my-stop", offset: [8, 0] }).addTo(followLayer);
+  if (ghost) L.circleMarker(ghost.pos, { radius: 16, color: me, weight: 2, dashArray: "4 4", fillOpacity: .08, interactive: false })
+    .bindTooltip(`Sist sett kl. ${clock(ghost.t)}`, { permanent: true, direction: "top", offset: [0, -14] }).addTo(followLayer);
+}
+map.on("dragstart", stopFollowing);   // only a hand on the map starts a drag; the follow pans don't
+map.on("zoomend", () => { if (follow?.active && follow.following && follow.found) { const v = followBus(); if (v && view === "map") centreOn(followPos(v), map.getZoom(), false); } });
+document.getElementById("followBtn").onclick = resumeFollow;
+if (typeof ResizeObserver === "function") new ResizeObserver(setCardH).observe(document.getElementById("buswin"));
+if (follow) { document.body.classList.add("following-mode"); setZoomModes(); }
 
 loadTunnels();
 setView(view);
