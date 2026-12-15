@@ -1,7 +1,7 @@
 // Live score during a ride: a dry run of the final scoring (summarize → applyRide) on what the ride
 // has recorded so far, plus where on the route the bus is. Pure: nothing is stored, nothing is fetched.
 import { summarize, fitPattern } from "./ride.js";
-import { applyRide, level, LANDMARK_M } from "./game.js";
+import { applyRide, level, LANDMARK_M, queueTime } from "./game.js";
 import { dist, fromXY, pointAt, project } from "./geo.js";
 
 const NEAR_M = 30;   // a stop counts as passed 30 m before it (as in summarize)
@@ -65,7 +65,8 @@ export function liveScore(state, ride, patterns, ctx = {}, now = ride.endedAt ??
     summary, events, xp, points: xp - state.xp, atLeast: rarity === "failed" && of("card").length > 0,
     stops: summary.stops.length, cards: of("card").length + of("landmark").length, treasures: of("treasure").length,
     zenPoints: events.filter(e => e.zen).reduce((a, e) => a + e.points, 0),
-    km: rideKm(ride.samples), progress: progressOf(fit)
+    km: rideKm(ride.samples), progress: progressOf(fit),
+    queueing: queueTime(summary.path, summary.stops, ctx.tunnels).now   // the bus crawls in a queue right now: the HUD says it pays
   };
 }
 

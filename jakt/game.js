@@ -1,12 +1,35 @@
 // Game rules: turns ride summaries into cards, treasures, stretches, badges and points.
 // Pure: no screen, no network, no storage.
 import { dist } from "./geo.js";
+import { nearTunnel } from "./tunnels.js";
 
 export const POINTS = { stop: 10, landmark: 25, treasure: 30, newSegment: 5, segment: 1, boarding: 5, distance: 1 };
 // Points from the moment the bus is confirmed (boarding), then one per DISTANCE_STEP_M the bus drives with
 // the player on it, so the counter keeps ticking on a stretch ridden many times. A jump longer than
 // DISTANCE_JUMP_M between two samples (a glitch in the feed) is not counted; a tunnel's ~4 km is.
-export const DISTANCE_STEP_M = 250, DISTANCE_JUMP_M = 6000;
+export const DISTANCE_STEP_M = 100, DISTANCE_JUMP_M = 6000;
+// Queue: time on the bus while it crawls (under 2 m/s) away from stops and tunnels gives one point per
+// 20 s, so a jam pays too. Standing at a stop is not queue; in a tunnel the bus's position freezes, so
+// that isn't either. One standstill counts at most 5 min (some buses report one position for half an hour),
+// and a gap of over a minute between samples (page hidden, no feed) counts nothing.
+export const QUEUE = { MAX_MPS: 2, STEP_S: 20, STOP_M: 40, RUN_MAX_S: 300, GAP_MAX_S: 60 };
+// Queue seconds along the path, split by zen, and whether the latest step was queue (for the HUD)
+export function queueTime(path, stops = [], tunnels = []) {
+  const out = { plain: 0, zen: 0, now: false };
+  let run = 0;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], dt = (b.t - a.t) / 1000;
+    out.now = false;
+    if (!(dt > 0) || dt > QUEUE.GAP_MAX_S) { run = 0; continue; }
+    if (dist(a, b) / dt >= QUEUE.MAX_MPS) { run = 0; continue; }
+    if (stops.some(s => dist(s, a) <= QUEUE.STOP_M && dist(s, b) <= QUEUE.STOP_M)) continue;   // a stop: not queue, not a break either
+    if (nearTunnel(b, tunnels)) continue;
+    const s = Math.min(dt, Math.max(0, QUEUE.RUN_MAX_S - run));
+    run += dt;
+    if (s > 0) { out[b.zen ? "zen" : "plain"] += s; out.now = true; }
+  }
+  return out;
+}
 export const RARITY_MULT = { common: 1, uncommon: 2, rare: 3 };
 export const ZEN_BONUS = 1.25;
 export const LANDMARK_M = 300;
@@ -51,7 +74,7 @@ export const strength = (state, key, now) => (state.segments[key] || []).filter(
 export const lineOwned = (state, keys, now) => keys.length > 0 && keys.every(k => strength(state, k, now) > 0);
 
 export function applyRide(prev, summary, ctx = {}) {
-  const { landmarks = [], treasures = [], rarity = {}, lineStops = {} } = ctx;
+  const { landmarks = [], treasures = [], rarity = {}, lineStops = {}, tunnels = [] } = ctx;
   const state = structuredClone(prev), events = [], now = summary.endedAt;
   const pts = (base, zen) => Math.round(base * (zen ? ZEN_BONUS : 1));
   const levelBefore = level(state.xp);
@@ -73,6 +96,10 @@ export function applyRide(prev, summary, ctx = {}) {
   const zenPts = Math.floor((m.plain + m.zen * ZEN_BONUS) / DISTANCE_STEP_M) * POINTS.distance - plainPts;
   if (plainPts > 0) events.push({ type: "distance", id: "distance", metres: Math.round(m.plain), zen: false, points: plainPts });
   if (zenPts > 0) events.push({ type: "distance", id: "distance:zen", metres: Math.round(m.zen), zen: true, points: zenPts });
+  const q = queueTime(summary.path, summary.stops, tunnels);
+  const qPlain = Math.floor(q.plain / QUEUE.STEP_S), qZen = Math.floor((q.plain + q.zen * ZEN_BONUS) / QUEUE.STEP_S) - qPlain;
+  if (qPlain > 0) events.push({ type: "queue", id: "queue", seconds: Math.round(q.plain), zen: false, points: qPlain });
+  if (qZen > 0) events.push({ type: "queue", id: "queue:zen", seconds: Math.round(q.zen), zen: true, points: qZen });
   for (const s of summary.stops) {
     const id = "stop:" + s.id;
     if (state.cards[id]) continue;
