@@ -4,7 +4,7 @@ import { dist } from "./geo.js";
 import { nearTunnel } from "./tunnels.js";
 
 export const POINTS = { stop: 10, landmark: 25, treasure: 30, newSegment: 5, segment: 1, boarding: 5, distance: 1 };
-// Points from the moment the bus is confirmed (boarding), then one per DISTANCE_STEP_M the bus drives with
+// Points from boarding (the steps before the bus is confirmed count once it is; ride.js keeps them aside), then one per DISTANCE_STEP_M the bus drives with
 // the player on it, so the counter keeps ticking on a stretch ridden many times. A jump longer than
 // DISTANCE_JUMP_M between two samples (a glitch in the feed) is not counted; a tunnel's ~4 km is.
 export const DISTANCE_STEP_M = 100, DISTANCE_JUMP_M = 6000;

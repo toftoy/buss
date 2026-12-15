@@ -512,6 +512,10 @@ t("page: live score during the ride — pending progress, counter, toasts, ghost
   await rideAlong(env, pos, 2);
   await page.getByText(/^Bekrefter … \d+\/150 m · \d+\/30 s sammen med bussen$/).waitFor();
   assert.equal(await page.locator("#livePoints").count(), 0, "no points before confirmation");
+  // … but they are counted from boarding, shown as waiting for confirmation
+  const early = Number((await page.textContent("#earlyPoints")).replace("+", ""));
+  assert.ok(early > 0, `waiting points from boarding: ${early}`);
+  assert.match(await page.locator(".hud-score.tentative").textContent(), /venter på bekreftelse/);
   assert.ok(await page.locator(".rbus .b", { hasText: "27" }).count() === 1, "bus badge with the line number");
   await shot(page, "pending");
   assert.equal(await page.locator(".confirm").getAttribute("aria-live"), "off");
@@ -519,6 +523,7 @@ t("page: live score during the ride — pending progress, counter, toasts, ghost
   assert.ok(Number(await meter.getAttribute("aria-valuenow")) > 0 && (await meter.getAttribute("aria-valuemax")) === "100");
   await rideAlong(env, pos, 2);
   await page.getByText("På bussen ✓").waitFor();
+  assert.ok(Number((await page.textContent("#livePoints")).replace("+", "")) >= early, "confirmed: the waiting points are the ride's");
   assert.equal(await page.locator(".rbus .you").count(), 1, "the player sits on the bus");
   // from here on, polls ask only for bus positions: no route or stop requests (landmarks are
   // prefetched per grid cell on GPS fixes, as before the live score, so Overpass is not counted here)

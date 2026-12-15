@@ -33,6 +33,7 @@ let lookedAt = performance.now(), nearbyAt = -Infinity, nearbyBusy = false;
 let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null, zenNote = null, inflight = null;
 let hiddenGap = false;      // the page was hidden (app switched, phone locked) since the last recorded sample
 // Live score (in memory only, never stored): the dry run of the final scoring after each poll
+let early = null;   // tentative points of a bus ride not yet confirmed (counted from boarding)
 let live = null, seenToasts = new Set(), primeToasts = false, lastBus = null;
 let rideRarity = { id: null, map: {}, status: "pending" };   // card rarity for the stops of the ride's line, fetched once per ride
 
@@ -415,11 +416,11 @@ function showRide() {
         <div class="hud-top">
           <span class="linebadge${rail ? " rail" : ""}" aria-hidden="true">${esc(ride.line)}</span>
           <div class="hud-what"><div class="status hud-state ${cls}">${esc(text)}</div><div class="hud-dest">${rail ? esc(railName(ride)) : "Linje"} ${esc(ride.line)} mot ${esc(ride.dest)}</div></div>
-          ${pending ? "" : `<div class="hud-score" aria-live="off"><span class="min" id="liveMin" hidden>minst</span><b id="livePoints">+0</b><span>poeng så langt</span></div>`}
+          ${pending ? (rail ? "" : `<div class="hud-score tentative" aria-live="off"><b id="earlyPoints">+0</b><span>venter på bekreftelse</span></div>`) : `<div class="hud-score" aria-live="off"><span class="min" id="liveMin" hidden>minst</span><b id="livePoints">+0</b><span>poeng så langt</span></div>`}
         </div>
         ${warn ? `<div class="status warn">${esc(statusOf(ride, warn)[0])}</div>` : ""}
         ${pending ? `<div class="confirm" aria-live="off"><div class="meter" id="confirmMeter" role="progressbar" aria-label="Bekreftet" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="confirmBar"></i></div><div class="muted" id="confirmText"></div>
-            <div class="muted">Poengene begynner å telle når turen er bekreftet.</div></div>`
+            <div class="muted">${rail ? "Poengene begynner å telle når turen er bekreftet." : "Poengene telles fra du gikk på, og blir dine når turen er bekreftet."}</div></div>`
           : `<div class="hud-stats" id="hudStats" aria-live="off"></div><div class="hud-next" id="hudNext" aria-live="off"></div>`}
       </div>
       <div class="row"><button class="btn" id="zenBtn" type="button">Zen-modus</button><button class="btn" id="off" type="button">Gå av</button></div>
@@ -431,6 +432,7 @@ function showRide() {
   if (pending) {
     const rail = ride.kind === "rail", c = rail ? railConfirmProgress(ride) : confirmProgress(ride, RIDE);
     $("confirmBar").style.width = `${Math.round(100 * c.f)}%`; $("confirmMeter").setAttribute("aria-valuenow", Math.round(100 * c.f));
+    if ($("earlyPoints")) $("earlyPoints").textContent = `+${early ?? 0}`;
     $("confirmText").textContent = rail ? `Bekrefter … ${c.m}/${c.mOf} m langs linja, raskere enn gange` : `Bekrefter … ${c.m}/${c.mOf} m · ${c.s}/${c.sOf} s sammen med bussen`;
   } else {
     const l = live || { points: 0, stops: 0, cards: 0, treasures: 0, km: 0, zenPoints: 0, progress: null };
@@ -460,8 +462,8 @@ function showToasts(list) {
 // The scoring context for the live score: the same sources finish() uses, read again only when
 // something they depend on changed (day/area, cells ridden through, landmarks fetched, rarity, route)
 let liveCtx = { sig: null, value: {} };
-async function refreshLiveCtx() {
-  const r = ride, pts = [me, ...r.samples].filter(Boolean);
+async function refreshLiveCtx(r = ride) {
+  const pts = [me, ...r.samples].filter(Boolean);
   const cells = [...new Set(pts.map(p => cellKey(cellOf(p))))].sort().join();
   const done = [...landmarkTries.values()].filter(t => t.done).length;
   const sig = [r.id, treasureSig(), cells, done, patterns.map(p => p.id).join(), rideRarity.id, rideRarity.status].join("|");
@@ -486,9 +488,11 @@ async function ensureRarity() {
 const rarityStatus = () => ride && rideRarity.id === ride.id ? rideRarity.status : "pending";
 async function updateLive() {
   if (!ride) return;
-  const id = ride.id;
-  if (ride.samples.length) await refreshLiveCtx();
+  const id = ride.id, pend = ride.state === "pending" && ride.early?.length ? { ...ride, samples: ride.early } : null;
+  if (ride.samples.length || pend) await refreshLiveCtx(pend || ride);
   if (ride?.id !== id) return;
+  // pending: what the ride has earned since boarding, shown as waiting; it becomes the ride's on confirmation
+  early = pend ? liveScore(state, pend, patterns, liveCtx.value, Date.now(), { rarity: rarityStatus() }).points : null;
   live = liveScore(state, ride, patterns, liveCtx.value, Date.now(), { rarity: rarityStatus() });
   const r = freshToasts(seenToasts, live); seenToasts = r.seen;
   if (!primeToasts && zen.hidden) showToasts(r.toasts);   // in zen the screen stays black: the zen note sums them up
@@ -707,7 +711,7 @@ async function pollOnce() {
 async function finish(ended) {
   clearTimeout(holdTimer); holdTimer = null;
   zenNote = null; zenStart = null; hiddenGap = false;
-  ride = null; live = null; seenToasts = new Set(); lastBus = null; liveCtx = { sig: null, value: {} };
+  ride = null; live = null; early = null; seenToasts = new Set(); lastBus = null; liveCtx = { sig: null, value: {} };
   trails = new Map(); drawTrails(); nearbyAt = -Infinity;   // the ride's trails go; the nearby ones start over
   drawRide(); showZen(false); await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");

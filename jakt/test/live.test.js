@@ -65,9 +65,9 @@ test("liveScore: the dry run equals the final applyRide for the same samples, an
   assert.equal(live.xp, final.state.xp);
   assert.equal(live.points, final.state.xp - state.xp);
   assert.ok(live.points > 0 && live.zenPoints > 0 && live.zenPoints < live.points);
-  assert.equal(live.stops, 4);                       // S0..S3 passed (S4 at 60.408 is 0 m further)
+  assert.equal(live.stops, 5);                       // S0..S4: counted from boarding at S0
   assert.equal(live.treasures, 1);
-  assert.equal(live.cards, 4);                        // S0, S2, S3 (S1 owned) + the landmark
+  assert.equal(live.cards, 5);                        // S0, S2, S3, S4 (S1 owned) + the landmark
   assert.ok(Math.abs(live.km - rideKm(ride.samples)) < 1e-9 && live.km > 1.5 && live.km < 2.1, String(live.km));
   assert.deepEqual(state, frozen, "state untouched");
 });
@@ -98,8 +98,8 @@ test("freshToasts: boarding at once, each stop, treasure and new stretch once; r
   for (const l of [60.392, 60.395, 60.396, 60.4, 60.4]) {
     const r = freshToasts(seen, liveScore(state, rideTo(l), five, ctx)); seen = r.seen; all.push(r.toasts.map(t => t.type + ":" + (t.name || t.id)));
   }
-  // Stopp 0 is where the player got on, before confirmation: not passed while recording (as in the final score)
-  assert.deepEqual(all, [["boarding:boarding"], ["stop:Stopp 1"], [], ["card:Stopp 2", "landmark:Merket", "treasure:Stopp 2", "segment:27:S1~S2", "level:level"], []]);
+  // Stopp 0 is where the player got on: it counts once the ride is confirmed (from boarding, as in the final score)
+  assert.deepEqual(all, [["card:Stopp 0", "boarding:boarding"], ["stop:Stopp 1"], [], ["card:Stopp 2", "landmark:Merket", "treasure:Stopp 2", "segment:27:S1~S2", "level:level"], []]);
 });
 
 test("toastText: Norwegian labels", () => {

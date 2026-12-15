@@ -32,7 +32,21 @@ test("ride is pending until 30 s and 150 m of following, then confirmed and reco
   const { ride, events } = rideAlong(startRide(bus(60.39), 0), 6);
   assert.equal(events.indexOf("confirmed"), 3);
   assert.equal(ride.state, "confirmed");
-  assert.equal(ride.samples.length, 4);
+  assert.equal(ride.samples.length, 7, "from boarding: the pending steps count once confirmed");
+  assert.equal(ride.samples[0].lat, 60.39);
+  assert.deepEqual(ride.early, []);
+});
+
+test("while pending the ride is kept aside (early), not in samples; a ride never confirmed keeps none", () => {
+  let { ride } = rideAlong(startRide(bus(60.39), 0), 2);
+  assert.equal(ride.state, "pending");
+  assert.equal(ride.samples.length, 0, "no points before confirmation");
+  assert.equal(ride.early.length, 3);
+  // away from the bus: that step is not kept
+  ride = stepRide(ride, { now: 30000, me: { lat: 60.39, lon: 5.34 }, bus: bus(60.3915) }).ride;
+  assert.equal(ride.early.length, 3);
+  ride = endRide(ride, 40000, "manual");
+  assert.equal(ride.samples.length, 0, "never confirmed: nothing to score");
 });
 
 test("three misses in a row end the ride; tunnel freeze is not a miss", () => {
@@ -96,11 +110,11 @@ test("summarize: stops and segments passed while confirmed, with zen flags", () 
   }
   ride = endRide(ride, t, "manual");
   const s = summarize(ride, patterns);
-  // confirmed from step 3 (lat 60.3915), so Stopp 0 (60.39) is not passed while confirmed
-  assert.deepEqual(s.stops.map(x => x.id), ["S1", "S2", "S3"]);
-  assert.deepEqual(s.segments.map(x => x.key), [segmentKey("27", "S1", "S2"), segmentKey("27", "S2", "S3")]);
-  assert.equal(s.segments[0].zen, false);
-  assert.equal(s.segments[1].zen, true);
+  // confirmed at step 3, but it counts from boarding: Stopp 0 (60.39) was passed too
+  assert.deepEqual(s.stops.map(x => x.id), ["S0", "S1", "S2", "S3"]);
+  assert.deepEqual(s.segments.map(x => x.key), [segmentKey("27", "S0", "S1"), segmentKey("27", "S1", "S2"), segmentKey("27", "S2", "S3")]);
+  assert.equal(s.segments[1].zen, false);
+  assert.equal(s.segments[2].zen, true);
   assert.equal(s.allZen, false);
   assert.equal(segmentKey("27", "S2", "S1"), segmentKey("27", "S1", "S2"));
   assert.ok(s.path.length > 10 && s.path.every(p => "zen" in p));

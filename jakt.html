@@ -75,6 +75,7 @@ html.zen, html.zen body { background: #000; }
 .hud-score { flex: none; text-align: right; display: flex; flex-direction: column; align-items: flex-end; }
 .hud-score b { font: 700 34px/1 var(--display); color: var(--gold); font-variant-numeric: tabular-nums; }
 .hud-score span { font-size: 12px; color: var(--muted); }
+.hud-score.tentative b { opacity: .5; }   /* counted from boarding, not yours until the ride is confirmed */
 .hud-score .min { font-weight: 600; } .hud-score .min[hidden] { display: none; }
 .hud-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); }
 .hud-stats b { color: var(--fg); font-variant-numeric: tabular-nums; }

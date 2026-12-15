@@ -35,10 +35,10 @@ export function candidates(me, vehicles, myHeading = null, now = null) {
 
 export function startRide(vehicle, now) {
   return { id: `${now}-${vehicle.vehicleId}`, vehicleId: vehicle.vehicleId, line: vehicle.line, lineRef: vehicle.lineRef || "", dest: vehicle.dest, startedAt: now,
-    state: "pending", followMs: 0, followM: 0, misses: 0, lastMe: null, lastBus: null, lastBusUpdated: null, busSpeed: null, lastStepAt: null,
+    state: "pending", early: [], followMs: 0, followM: 0, misses: 0, lastMe: null, lastBus: null, lastBusUpdated: null, busSpeed: null, lastStepAt: null,
     busStillSince: null, frozenFrom: null, tunnelPassages: 0, zen: false, samples: [], endedAt: null, endReason: null };
 }
-export const endRide = (ride, now, reason) => ride.state === "ended" ? ride : { ...ride, state: "ended", endedAt: now, endReason: reason };
+export const endRide = (ride, now, reason) => ride.state === "ended" ? ride : { ...ride, state: "ended", early: [], endedAt: now, endReason: reason };   // never confirmed: the early part goes
 export const setZen = (ride, on) => ({ ...ride, zen: !!on });
 // A ride left alone (page closed) for over RESUME_MAX_MS is over: it ends where it was last seen.
 export function expireIfStale(ride, now) {
@@ -75,13 +75,15 @@ export function stepRide(ride, { now, me, bus, atTerminus, meNew = true }) {
     // Distance followed = how far the BUS drove with the player near it (the phone's GPS jitters
     // 10–30 m per fix, which would add up next to a waiting bus).
     if (moved >= RIDE.STILL_M && moved !== Infinity) r.followM += moved;
-    if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; }
+    // From boarding: while pending, the steps near the bus are kept aside; confirmation makes them the ride's
+    if (r.state === "pending") r.early = [...(r.early || []), { t: now, lat: bus.lat, lon: bus.lon, zen: r.zen }];
+    if (r.state === "pending" && r.followMs >= RIDE.CONFIRM_MS && r.followM >= RIDE.CONFIRM_MOVE_M) { r.state = "confirmed"; event = "confirmed"; r.samples = r.early; r.early = []; }
   } else if (still || !me || !meNew) event = "uncertain";
   else {
     r.misses++; event = "miss";
-    if (r.misses >= RIDE.MAX_MISSES) return { ride: { ...r, state: "ended", endedAt: now, endReason: "left", lastStepAt: now }, event: "ended" };
+    if (r.misses >= RIDE.MAX_MISSES) return { ride: { ...r, state: "ended", early: [], endedAt: now, endReason: "left", lastStepAt: now }, event: "ended" };
   }
-  if (r.state === "confirmed") r.samples = [...r.samples, { t: now, lat: bus.lat, lon: bus.lon, zen: r.zen }];
+  if (r.state === "confirmed" && event !== "confirmed") r.samples = [...r.samples, { t: now, lat: bus.lat, lon: bus.lon, zen: r.zen }];
   r.lastMe = me || r.lastMe; r.lastBus = busPt; r.lastBusUpdated = bus.updated || null; r.lastStepAt = now;
   if (atTerminus && r.state === "confirmed") return { ride: { ...r, state: "ended", endedAt: now, endReason: "terminus" }, event: "ended" };
   return { ride: r, event };
