@@ -58,8 +58,8 @@ export function lightOf(elevation, s = null) {
 
 // The palette for this light: base (PALETTE.light or .dark) → overcast (greyer, a little darker) → wet
 // streets (a sheen on the roads) → dusk (warm) → night (NIGHT). Labels take the text colour that reads
-// best on the land; the haze is pale mist by day, mauve at dusk, blue-black at night, thicker in fog
-// and rain but never so thick that a street label under it falls below 3:1.
+// best on the land; the haze is a cool mist by day, mauve at dusk, blue-black at night, thicker in fog
+// and rain but never so thick that a street label under it falls below LABEL_FLOOR (2.2:1).
 export function moodPalette(light, dark = false) {
   const base = dark ? PALETTE.dark : PALETTE.light, c = { ...base };
   // light UI: the land stays light through early twilight, then crosses the middle (where neither dark
@@ -92,19 +92,20 @@ function hazeOf(light, base, c, dark) {
   } else { const k = dark ? light.night : 1; col = col.map((v, i) => v + (n[i] - v) * k); }
   a += (n[3] - a) * light.night;
   if (light.overcast) col = col.map(v => v * (1 - 0.06 * light.overcast));
-  // thicker in fog and rain/snow as far as labels under it still read at 3:1. By day (the rule's scope)
-  // it is thinned below the blended alpha if need be; at dusk and night only down to 2.5:1 and alpha
-  // 0.4, so the fog of war still shows while the land crosses from light to dark
-  let thick = Math.min(0.85, a * (1 + (light.fog ? 0.3 : 0) + (light.wet ? 0.12 : 0)));
+  // A fog of war that shows: by day a cooler, denser mist than the plain palette's (which almost
+  // vanished on the light land), at night blue-black; thicker still in fog and rain/snow. Labels under it
+  // may read harder (that is the fog), but never below LABEL_FLOOR; the haze keeps alpha 0.4 or more.
+  if (lightLand) col = col.map((v, i) => v + ([170, 184, 196][i] - v) * 0.5 * (1 - light.night));
+  let thick = Math.min(0.85, Math.max(a, 0.66) * (1 + (light.fog ? 0.25 : 0) + (light.wet ? 0.1 : 0)));
   const ratio = alpha => labelContrastUnderHaze({ text: c.text, background: c.background, haze: rgba([...col, alpha]) });
-  while (thick > a && ratio(thick) < 3) thick -= 0.01;
-  if (!light.night) while (thick > 0.3 && ratio(thick) < 3) thick -= 0.01;
-  else while (thick > 0.4 && ratio(thick) < 2.55) thick -= 0.01;
-  return [...col, Math.round(Math.max(light.night ? 0.4 : 0.3, thick) * 1000) / 1000];
+  while (thick > 0.4 && ratio(thick) < LABEL_FLOOR) thick -= 0.01;
+  return [...col, Math.round(Math.max(0.4, thick) * 1000) / 1000];
 }
-// The fog's cloud texture varies the haze's alpha between hazeLow and 1 of its value: the gaps in the
-// cloud close up in fog and rain (thicker fog without a denser peak over the labels)
-export const hazeLowOf = light => light.fog ? 0.96 : light.wet ? 0.9 : 0.82;
+// The lowest contrast of a street label under the haze (its peak, where the cloud texture is densest)
+export const LABEL_FLOOR = 2.2;
+// The fog's cloud texture varies the haze's alpha between hazeLow and 1 of its value: visible clouds
+// by day; the gaps close up in fog and rain (thicker fog without a denser peak over the labels)
+export const hazeLowOf = light => light.fog ? 0.85 : light.wet ? 0.74 : 0.62;
 
 // How strongly the bus's lights and beam show (0.2 by day, 1 at night; also up in rain and fog),
 // how bright the other buses' trails glow, and how dense rain or snow is drawn (0: dry)

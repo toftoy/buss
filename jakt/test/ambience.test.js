@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import "../../weather.js";
-import { lightOf, moodPalette, lightsOf, chipOf, contrast, luminance, mix, parseColour } from "../ambience.js";
+import { lightOf, moodPalette, lightsOf, chipOf, contrast, luminance, mix, parseColour, LABEL_FLOOR } from "../ambience.js";
 import { PALETTE, labelContrastUnderHaze } from "../gamestyle.js";
 
 const wx = (o = {}) => ({ src: "nowcast", t: 8, rate: 0, symbol: "cloudy", cloud: 0.9, fog: false, kind: 0, series: [], ...o });
@@ -30,7 +30,8 @@ test("lightOf: the weather's part — overcast, wet (rain or snow), fog", () => 
 test("moodPalette: the plain game palette by day; darker towards night; warm at dusk", () => {
   for (const dark of [false, true]) {
     const base = dark ? PALETTE.dark : PALETTE.light, day = moodPalette(lightOf(30), dark);
-    for (const k of ["background", "water", "forest", "minor", "text", "halo", "haze"]) assert.equal(day[k], base[k], k);
+    for (const k of ["background", "water", "forest", "minor", "text", "halo"]) assert.equal(day[k], base[k], k);
+    assert.ok(parseColour(day.haze)[3] > parseColour(base.haze)[3], "a fog of war that shows by day: " + day.haze);
     const lum = e => luminance(moodPalette(lightOf(e), dark).background);
     for (const e of [0, -4, -8]) assert.ok(lum(e) >= lum(-15) - 1e-9, `${e}°`);
     assert.ok(lum(-8) < lum(30) && lum(-15) < lum(30));
@@ -50,15 +51,18 @@ test("moodPalette: overcast greyer, wet roads get a sheen, the haze thickens (cl
   assert.ok(sat(grey.forest) < sat(day.forest)); assert.ok(luminance(grey.background) < luminance(day.background));
   assert.notEqual(wet.primary, grey.primary);
   assert.ok(fog.hazeLow > wet.hazeLow && wet.hazeLow > day.hazeLow, "denser cloud texture");
+  const mean = c => parseColour(c.haze)[3] * (1 + c.hazeLow) / 2;
+  assert.ok(mean(fog) > mean(day) && mean(wet) > mean(day), "thicker on average in fog and rain");
+  assert.ok(day.hazeLow <= 0.7, "the cloud texture shows by day");
   const dk = moodPalette(lightOf(30, wx({ fog: true })), true), dd = moodPalette(lightOf(30), true);
   assert.ok(parseColour(dk.haze)[3] > parseColour(dd.haze)[3], "a thicker haze in fog (dark UI)");
 });
-test("labels stay readable: 3:1 under the haze by day in any weather, 2.5:1 at dusk and night, 4.5:1 on the bare land", () => {
+test("labels stay readable: 2.2:1 or more under the haze (where the fog is densest) at any time and weather, 3.5:1 on the bare land", () => {
   for (const dark of [false, true]) for (const s of weathers) for (const e of elevations) {
     const l = lightOf(e, s), c = moodPalette(l, dark), what = `${dark ? "dark" : "light"} ${e}° ${l.key}`;
     assert.ok(contrast(c.text, c.background) >= 3.5, `${what}: text ${contrast(c.text, c.background).toFixed(2)}`);
-    assert.ok(labelContrastUnderHaze(c) >= (l.night ? 2.5 : 3), `${what}: under the haze ${labelContrastUnderHaze(c).toFixed(2)}`);
-    assert.ok(parseColour(c.haze)[3] >= 0.4 || !l.night, `${what}: the fog still shows`);
+    assert.ok(labelContrastUnderHaze(c) >= LABEL_FLOOR, `${what}: under the haze ${labelContrastUnderHaze(c).toFixed(2)}`);
+    assert.ok(parseColour(c.haze)[3] >= 0.45, `${what}: the fog shows (${c.haze})`);
   }
 });
 test("lightsOf: the bus's beam is subtle by day, full at night, up in rain and fog; trails glow brighter at night", () => {

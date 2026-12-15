@@ -183,7 +183,9 @@ export function exploredText(cov, km, size) {
 // few canvas strokes. project(lat, lon) → [x, y] in CSS px; radiusAt(y, metres) → px at that screen
 // height (a pitched map shows more metres per pixel towards the top); view: bbox to cull against.
 export function fogStrokes(lines, dots, project, radiusAt, view, { lineM = EXPLORE.LINE_M, stopM = EXPLORE.STOP_M } = {}) {
-  const buckets = new Map(), pad = 0.01;   // ~1 km margin: corridors just outside the view still reach in
+  // ~1 km margin plus the widest feather pass (1.7 × the corridor, map-gl.js): corridors just outside
+  // the view still reach in with their soft edge
+  const buckets = new Map(), pad = 0.01 + 1.7 * Math.max(lineM, stopM) / 111320;
   const bucket = r => { const k = Math.max(0, Math.round(Math.log(Math.max(r, 0.5)) / Math.log(1.15))); let b = buckets.get(k); if (!b) buckets.set(k, b = { r: 1.15 ** k, segs: [], dots: [] }); return b; };
   const visible = bb => !(bb.maxLat < view.minLat - pad || bb.minLat > view.maxLat + pad || bb.maxLon < view.minLon - 2 * pad || bb.minLon > view.maxLon + 2 * pad);
   let points = 0;
