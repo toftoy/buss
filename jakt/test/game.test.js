@@ -85,7 +85,7 @@ test("badges: tunnel, zen ride, 5 lines, night, 7-day streak, line complete, 3 t
   assert.ok(got.includes("transfers-3"));
 });
 
-test("points from boarding on, and one per 250 m driven (zen metres count 1.25×; feed glitches don't)", async () => {
+test("points from boarding on, and one per 100 m driven (zen metres count 1.25×; feed glitches don't)", async () => {
   const { applyRide, emptyState, POINTS } = await import("../game.js");
   const at = (km, zen = false) => ({ lat: 60.39 + km / 111.2, lon: 5.33, zen });
   const sum = path => ({ line: "27", startedAt: 0, endedAt: 1, tunnelPassages: 0, allZen: false, path, stops: [], segments: [] });
@@ -94,13 +94,42 @@ test("points from boarding on, and one per 250 m driven (zen metres count 1.25×
   let { events } = applyRide(emptyState(), sum([at(0)]));
   assert.equal(pts(events, "boarding"), POINTS.boarding);
   assert.equal(pts(events, "distance"), 0);
-  // 1.1 km: 4 points
-  ({ events } = applyRide(emptyState(), sum([at(0), at(0.5), at(1.1)])));
-  assert.equal(pts(events, "distance"), 4);
-  // 1 km plain + 1 km zen: 4 + 5 (a hair over, against rounding)
-  ({ events } = applyRide(emptyState(), sum([at(0), at(1.01), at(2.01, true)])));
-  assert.deepEqual(events.filter(e => e.type === "distance").map(e => [e.id, e.zen, e.points]), [["distance", false, 4], ["distance:zen", true, 5]]);
+  // 1.15 km: 11 points
+  ({ events } = applyRide(emptyState(), sum([at(0), at(0.5), at(1.15)])));
+  assert.equal(pts(events, "distance"), 11);
+  // 1 km plain + 1 km zen: 10 + 12 (a hair over, against rounding)
+  ({ events } = applyRide(emptyState(), sum([at(0), at(1.001), at(2.001, true)])));
+  assert.deepEqual(events.filter(e => e.type === "distance").map(e => [e.id, e.zen, e.points]), [["distance", false, 10], ["distance:zen", true, 12]]);
   // a 10 km jump in the feed counts nothing
   ({ events } = applyRide(emptyState(), sum([at(0), at(10)])));
   assert.equal(pts(events, "distance"), 0);
+});
+
+test("queue: crawling away from stops and tunnels pays 1 per 20 s; a stop, a tunnel, a gap or a frozen feed past 5 min doesn't", async () => {
+  const { applyRide, emptyState, queueTime } = await import("../game.js");
+  const P = (t, m, zen = false) => ({ t: t * 1000, lat: 60.37 + m / 111200, lon: 5.33, zen });
+  const sum = (path, stops = []) => ({ line: "27", startedAt: 0, endedAt: 1, tunnelPassages: 0, allZen: false, path, stops, segments: [] });
+  const queuePts = ev => ev.filter(e => e.type === "queue").reduce((a, e) => a + e.points, 0);
+  // 2 min crawling 5 m per 10 s: 6 points, and the HUD flag is on
+  const crawl = Array.from({ length: 13 }, (_, i) => P(i * 10, i * 5));
+  assert.equal(queuePts(applyRide(emptyState(), sum(crawl)).events), 6);
+  assert.equal(queueTime(crawl).now, true);
+  // driving at 8 m/s: no queue
+  const drive = Array.from({ length: 13 }, (_, i) => P(i * 10, i * 80));
+  assert.equal(queuePts(applyRide(emptyState(), sum(drive)).events), 0);
+  assert.equal(queueTime(drive).now, false);
+  // standing at a stop: nothing
+  const stop = { id: "S", name: "S", lat: 60.37, lon: 5.33 };
+  assert.equal(queuePts(applyRide(emptyState(), sum(Array.from({ length: 7 }, (_, i) => P(i * 10, 0)), [stop])).events), 0);
+  // in a tunnel: nothing
+  const tunnels = [{ name: "T", pts: [[60.37, 5.33], [60.38, 5.33]], radius: 300 }];
+  assert.equal(queuePts(applyRide(emptyState(), sum(crawl), { tunnels }).events), 0);
+  // a 2 min gap between two samples (page hidden): nothing
+  assert.equal(queuePts(applyRide(emptyState(), sum([P(0, 0), P(120, 5)])).events), 0);
+  // a frozen position for 30 min counts 5 min at most: 15 points
+  const frozen = Array.from({ length: 181 }, (_, i) => P(i * 10, 0));
+  assert.equal(queuePts(applyRide(emptyState(), sum(frozen)).events), 15);
+  // zen queue counts 1.25×: 2 min → 7
+  const zenCrawl = crawl.map(p => ({ ...p, zen: true }));
+  assert.equal(queuePts(applyRide(emptyState(), sum(zenCrawl)).events), 7);
 });

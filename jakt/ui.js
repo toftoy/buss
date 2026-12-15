@@ -357,6 +357,7 @@ const lineColour = () => {
   return colourCache.value;
 };
 matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { colourCache.key = null; if (ride) { drawRide(); showRide(); } });
+const minSec = s => s >= 60 ? `${Math.floor(s / 60)} min${s % 60 >= 30 ? " 30 s" : ""}` : `${Math.round(s)} s`;
 const km = new Intl.NumberFormat("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const plural = (n, one, many) => pluralOf(n, one, many, x => `<b>${x}</b>`);
 // The ride panel. Its frame is only rebuilt when the state changes; the numbers are updated in place
@@ -395,7 +396,8 @@ function showRide() {
     $("liveMin").hidden = !l.atLeast;   // rarity never came: the end may give more
     $("hudStats").innerHTML = `<span>${plural(l.stops, "stopp", "stopp")}</span><span>${plural(l.cards, "nytt kort", "nye kort")}</span>
       <span>${plural(l.treasures, "skatt", "skatter")}</span><span><b>${km.format(l.km)}</b> km</span>`
-      + (ride.zen || l.zenPoints ? `<span class="zenchip">Zen +25 %${l.zenPoints ? ` · ${l.zenPoints} p` : ""}</span>` : "");
+      + (ride.zen || l.zenPoints ? `<span class="zenchip">Zen +25 %${l.zenPoints ? ` · ${l.zenPoints} p` : ""}</span>` : "")
+      + (l.queueing ? `<span class="zenchip">I kø · +1 per 20 s</span>` : "");
     const next = l.progress?.next;
     $("hudNext").innerHTML = next ? `Neste stopp: <b>${esc(next.name)}</b>` : patterns.length ? "" : `<span class="muted">Henter ruten …</span>`;
   }
@@ -423,7 +425,7 @@ async function refreshLiveCtx() {
   const sig = [r.id, treasureSig(), cells, done, patterns.map(p => p.id).join(), rideRarity.id, rideRarity.status].join("|");
   if (sig === liveCtx.sig) return;
   const value = { landmarks: await cachedLandmarks(pts), treasures: await treasuresFor(Date.now(), r.samples.at(-1)),
-    rarity: rideRarity.id === r.id ? rideRarity.map : {}, lineStops: Object.fromEntries(patterns.map(p => [p.line, p.quays.map(q => q.stopPlaceId)])) };
+    rarity: rideRarity.id === r.id ? rideRarity.map : {}, lineStops: Object.fromEntries(patterns.map(p => [p.line, p.quays.map(q => q.stopPlaceId)])), tunnels: tunnelsNow() };
   if (ride?.id === r.id) liveCtx = { sig, value };
 }
 // Card rarity for the line's stops: one request per ride (not per poll), so the live score can
@@ -577,11 +579,12 @@ for (const ev of ["pointerup", "pointercancel", "pointerleave"]) zen.addEventLis
 // ---------- Ride loop ----------
 // Tunnels near the player or the bus: no misses there (the list is read once per area, not per poll)
 let tunnelsFor = null;
-function inTunnelArea(...pts) {
+function tunnelsNow() {
   const cs = codespace();
   if (tunnelsFor?.cs !== cs) { let ls = null; try { ls = localStorage; } catch {} tunnelsFor = { cs, list: tunnelList(ls, cs) }; }
-  return pts.some(p => nearTunnel(p, tunnelsFor.list));
+  return tunnelsFor.list;
 }
+const inTunnelArea = (...pts) => pts.some(p => nearTunnel(p, tunnelsNow()));
 function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
 async function pollOnce() {
   if (!ride || ride.state === "ended") return;
@@ -622,7 +625,7 @@ async function finish(ended) {
   const rarity = { ...known, ...Object.fromEntries(Object.entries(counts).map(([id, n]) => [id, rarityFromLineCount(n)])) };
   const lineStops = Object.fromEntries(pats.map(p => [p.line, p.quays.map(q => q.stopPlaceId)]));
   for (const p of [me, ended.samples.at(-1)]) if (p) prefetchLandmarks(p);   // background only: never wait on Overpass here
-  const res = applyRide(state, summary, { landmarks: await cachedLandmarks([me, ...ended.samples]), treasures: await treasuresFor(ended.endedAt, ended.samples.at(-1)), rarity, lineStops });
+  const res = applyRide(state, summary, { landmarks: await cachedLandmarks([me, ...ended.samples]), treasures: await treasuresFor(ended.endedAt, ended.samples.at(-1)), rarity, lineStops, tunnels: tunnelsNow() });
   const prevXp = state.xp;
   state = res.state;
   const { path, ...stored } = summary;   // the GPS track is never stored (privacy, R7)
@@ -635,7 +638,8 @@ async function finish(ended) {
   const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
     : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}`
-    : e.type === "boarding" ? "Påstigning" : e.type === "distance" ? `Kjørt ${km.format(e.metres / 1000)} km` : `Nivå ${e.level}!`;
+    : e.type === "boarding" ? "Påstigning" : e.type === "distance" ? `Kjørt ${km.format(e.metres / 1000)} km`
+    : e.type === "queue" ? `I kø ${minSec(e.seconds)}` : `Nivå ${e.level}!`;
   const total = res.state.xp - prevXp;
   panel.dataset.shape = "";
   panel.innerHTML = `<div class="status ok">Turen er ferdig${total ? ` · +${total} poeng` : ""}</div><div class="muted">${esc(reason)}</div>
