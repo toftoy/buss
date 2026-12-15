@@ -39,7 +39,7 @@ const lineJson = { data: { line: { publicCode: "27", journeyPatterns: [{ id: "P"
 const metno = (page, wx = {}) => page.route("**/api.met.no/**", r => {
   const now = new Date(), d = { air_temperature: 8, precipitation_rate: 0, wind_from_direction: 200, wind_speed: 4, ...wx.details };
   r.fulfill({ json: { properties: { timeseries: [{ time: new Date(now - 60000).toISOString(), data: { instant: { details: d }, next_1_hours: { summary: { symbol_code: wx.symbol || "clearsky_night" } } } }] } },
-    headers: { Expires: new Date(Date.now() + 600000).toUTCString(), "Access-Control-Allow-Origin": "*" } });
+    headers: { Expires: new Date(wx.expires ?? Date.now() + 600000).toUTCString(), "Access-Control-Allow-Origin": "*" } });
 });
 async function setupPage({ page, context, url }, { busLat, failPatterns = 0, gl = false, sun, wx }) {
   await metno(page, wx);
@@ -733,6 +733,8 @@ t("game map: when its style does not load, the plain map takes over and the game
   assert.equal(await page.evaluate(() => window.__jakt.view().kind), "leaflet");
   assert.equal(await page.locator(".maplibregl-canvas").count(), 0);
   await expectSoon(async () => await page.locator("path.leaflet-interactive[fill='#2563eb']").count() === 1);   // the player's dot
+  await page.evaluate(() => window.__jakt.ambience());
+  assert.equal(await page.locator("#wxchip").isHidden(), true, "no weather chip on the plain map");
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
   await page.getByText("Fant ingen buss innen 80 m.").waitFor();
 }, {}, { needsGl: true });
@@ -747,7 +749,7 @@ const rafsIn = async (page, ms) => { const a = await page.evaluate(() => window.
 t("game map mood: night when the clock says night, with the weather chip from met.no (one request per cell)", async env => {
   const { page, context } = env;
   const wxq = []; page.on("request", r => { if (r.url().includes("api.met.no")) wxq.push(r.url()); });
-  await setupPage(env, { busLat: () => 60.45, gl: true, sun: null });
+  await setupPage(env, { busLat: () => 60.45, gl: true, sun: null, wx: { expires: Date.parse("2026-01-15T22:40:00Z") } });
   await page.clock.setFixedTime(new Date("2026-01-15T22:30:00Z"));   // Bergen, a winter night
   await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
   await page.goto(env.url + "jakt.html?poll=600000");
@@ -764,6 +766,10 @@ t("game map mood: night when the clock says night, with the weather chip from me
   for (let i = 0; i < 3; i++) await page.evaluate(() => window.__jakt.ambience());
   assert.equal(wxq.length, 1, wxq.join());
   assert.match(wxq[0], /nowcast\/2\.0\/complete\?lat=60\.3875&lon=5\.3325$/);
+  // past the answer's Expires (22:40): asked again, once
+  await page.clock.setFixedTime(new Date("2026-01-15T22:41:00Z"));
+  for (let i = 0; i < 3; i++) await page.evaluate(() => window.__jakt.ambience());
+  assert.equal(wxq.length, 2, wxq.join());
   // the UI theme stays as it is: only the map's mood changes
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(243, 245, 244)");
 }, { viewport: { width: 390, height: 844 } }, { needsGl: true });
@@ -781,8 +787,7 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   // rain draws at most 30 frames a second (MapLibre itself is idle)
   const wet = await rafsIn(page, 2000);
   assert.ok(wet >= 20 && wet <= 64, "rain frames in 2 s: " + wet);
-  assert.equal(await page.evaluate(() => !!window.__jakt.view().map.getLayer("trails-core")), true);
-  assert.equal(await page.evaluate(() => window.__jakt.view().map.getSource("trail-heads").serialize().data.features.length), 0, "no trails outside a ride");
+  assert.deepEqual(await page.evaluate(() => window.__jakt.view().trailHeads()), [], "no trails outside a ride");
 
   // a ride: the other buses come from the ride's own bus requests
   await playRide(page, 60.3995, 60.4040, { end: false });
@@ -799,8 +804,8 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   assert.equal(vq.length - v0, 3, "one bus request per poll, trails included");
   const tr = await page.evaluate(() => Object.fromEntries([...window.__jakt.trails()].map(([id, x]) => [id, x.pts.length])));
   assert.deepEqual(tr, { O1: 3 }, "O1 trails; O2 is 20 km away; O3 left the feed; the ride's own bus is not a trail");
-  const src = await page.evaluate(() => { const m = window.__jakt.view().map; return { segs: m.getSource("trails").serialize().data.features.length, heads: m.getSource("trail-heads").serialize().data.features.map(f => f.properties.line) }; });
-  assert.deepEqual(src, { segs: 2, heads: ["3"] });
+  await settle(page);
+  assert.deepEqual((await page.evaluate(() => window.__jakt.view().trailHeads())).map(h => h.line), ["3"]);
   // the ride's bus: from above, with headlights, beam and tail lights; the line badge readable on top
   assert.equal(await page.locator(".rbus.lit .beam").count(), 1);
   assert.equal(await page.locator(".rbus.lit .hl").count(), 2);
@@ -809,8 +814,11 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   assert.ok(Number(await page.locator(".rbus .beam").evaluate(e => getComputedStyle(e).opacity)) >= 0.6, "the beam shows in the rain");
   // tapping a trail's head names the bus
   await settle(page);
-  const [hx, hy] = await page.evaluate(() => window.__jakt.view().project({ lat: window.__jakt.trails().get("O1").pts.at(-1).lat, lon: 5.3285 }));
+  const [{ x: hx, y: hy }] = await page.evaluate(() => window.__jakt.view().trailHeads());
   const box = await page.locator("#map").boundingBox();
+  // drawn above the fog (O1 is in unexplored land): the head's own colour on the top canvas, opaque
+  const headPx = await page.evaluate(([x, y]) => { const c = document.querySelector(".jakt-top"), pr = c.width / c.clientWidth; return [...c.getContext("2d").getImageData(Math.round(x * pr), Math.round(y * pr), 1, 1).data]; }, [hx, hy]);
+  assert.ok(headPx[3] > 240, "head over the fog: " + headPx);
   assert.ok(hx > 5 && hy > 5 && hx < box.width - 5 && hy < box.height - 5, `head in view: ${hx},${hy}`);
   await page.mouse.click(box.x + hx, box.y + hy);
   await page.locator(".gamepop", { hasText: "Linje 3 mot Sentrum" }).waitFor();
@@ -835,8 +843,31 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   // the ride ends: the trails go with it
   await page.getByRole("button", { name: "Gå av" }).click();
   await page.getByText("Turen er ferdig").waitFor();
-  assert.equal(await page.evaluate(() => window.__jakt.view().map.getSource("trail-heads").serialize().data.features.length), 0);
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => window.__jakt.view().trailHeads()), []);
 }, { viewport: { width: 390, height: 844 } }, { needsGl: true });
+
+t("game map mood: met.no failing (HTTP 500, or no answer) hides the chip, throws nothing, and backs off", async env => {
+  for (const fail of ["500", "abort"]) {
+    const context = await env.context.browser().newContext({ viewport: { width: 390, height: 844 } }), page = await context.newPage();
+    const errors = []; page.on("pageerror", e => errors.push(e.message));
+    const wxq = []; page.on("request", r => { if (r.url().includes("api.met.no")) wxq.push(r.url()); });
+    await setupPage({ page, context, url: env.url }, { busLat: () => 60.45, gl: true });
+    await page.unroute("**/api.met.no/**");
+    await page.route("**/api.met.no/**", r => fail === "500" ? r.fulfill({ status: 500, body: "oops" }) : r.abort());
+    await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+    await page.goto(env.url + "jakt.html?poll=600000");
+    await glReady(page); await page.locator("#locate.on").waitFor();
+    await expectSoon(async () => wxq.length >= 1);
+    for (let i = 0; i < 5; i++) await page.evaluate(() => window.__jakt.ambience());
+    await page.waitForTimeout(300);
+    assert.equal(wxq.length, 1, `${fail}: one request, then the backoff holds: ${wxq.length}`);
+    assert.equal(await page.locator("#wxchip").isHidden(), true, fail + ": no chip without weather");
+    assert.equal((await mood(page)).wet, false, fail + ": dry without weather");
+    assert.deepEqual(errors, [], fail);
+    await context.close();
+  }
+}, {}, { needsGl: true });
 
 const srv = await serve(ROOT), browser = await chromium.launch();
 let failed = 0;
@@ -850,7 +881,7 @@ for (const { name, fn, contextOptions, needsGl } of tests.filter(x => !only || x
   const context = await browser.newContext(contextOptions), page = await context.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   try { await fn({ page, context, url: srv.url, errors }); assert.deepEqual(errors, []); console.log("ok -", name); }
-  catch (e) { failed++; console.log("FAIL -", name, "\n ", e.message.slice(0, 600), "\n errors:", errors); }
+  catch (e) { failed++; console.log("FAIL -", name, "\n ", e.message.slice(0, 600), "\n errors:", errors); if (process.env.E2E_STACK) console.log(e.stack); }
   await context.close();
 }
 await browser.close(); srv.close();
