@@ -777,6 +777,7 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   await page.locator("#wxchip", { hasText: "8° · regn" }).waitFor();
   await expectSoon(async () => (await mood(page))?.raining === true);
   assert.equal((await mood(page)).wet, true);
+  assert.deepEqual(await page.locator(".jakt-rain").evaluate(c => [c.clientWidth, c.clientHeight]), [390, await page.locator("#map").evaluate(e => e.clientHeight)], "the rain covers the map");
   // rain draws at most 30 frames a second (MapLibre itself is idle)
   const wet = await rafsIn(page, 2000);
   assert.ok(wet >= 20 && wet <= 64, "rain frames in 2 s: " + wet);
