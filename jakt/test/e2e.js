@@ -928,6 +928,41 @@ t("game map: buses nearby as trails off a bus too — the cell's box only, none 
   await expectSoon(async () => bodies.length === 4);
 }, { viewport: { width: 390, height: 844 } }, { needsGl: true });
 
+// The alpha (0–255) of the trails' canvas (above the fog) at a CSS pixel of the map
+const topAlpha = (page, x, y) => page.evaluate(([x, y]) => { const c = document.querySelector(".jakt-top"), pr = c.width / c.clientWidth; return c.getContext("2d").getImageData(Math.round(x * pr), Math.round(y * pr), 1, 1).data[3]; }, [x, y]);
+// Hand the map trails straight from trails.js: [id, line, [lat, lon] tail, [lat, lon] head]
+const fakeTrails = (page, list) => page.evaluate(async list => {
+  const { trailFeatures } = await import("/jakt/trails.js"), now = Date.now(), m = new Map();
+  for (const [id, line, a, b] of list) m.set(id, { line, dest: "Sentrum", bearing: null, pts: [0, 1, 2, 3].map(i => ({ lat: a[0] + (b[0] - a[0]) * i / 3, lon: a[1] + (b[1] - a[1]) * i / 3, t: now - (3 - i) * 20000 })) });
+  window.__jakt.view().setTrails(trailFeatures(m, now));
+}, list);
+
+t("game map: a trail head is a small bus turned the way it drives; in the fog it is a faint ghost, where the player sees it is drawn in full", async env => {
+  const { page, context } = env;
+  await setupPage(env, { busLat: () => 60.45, gl: true });
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.goto(env.url + "jakt.html?poll=600000");
+  await glReady(page); await page.locator("#locate.on").waitFor();
+  await look(page, 60.3918, 5.3301, 17);
+  // N drives north and stops at the player (in the clear circle around them); F, ~350 m further north, in the fog
+  await fakeTrails(page, [["N", "3", [60.3897, 5.3301], [60.3905, 5.3301]], ["F", "5", [60.3932, 5.3301], [60.3937, 5.3301]]]);
+  await settle(page);
+  const heads = Object.fromEntries((await page.evaluate(() => window.__jakt.view().trailHeads())).map(h => [h.line, h]));
+  const box = await page.locator("#map").boundingBox();
+  for (const h of Object.values(heads)) assert.ok(h.x > 20 && h.y > 20 && h.x < box.width - 20 && h.y < box.height - 20, `in view: ${JSON.stringify(h)}`);
+  assert.ok(await fogAt(page, 60.3937, 5.3301) > 100, "F is in the fog");
+  const near = await topAlpha(page, heads["3"].x, heads["3"].y), far = await topAlpha(page, heads["5"].x, heads["5"].y);
+  assert.ok(near > 230, "the bus where the player sees: in full " + near);
+  assert.ok(far < 80 && far > 0, "the bus in the fog: a faint ghost " + far);
+  // N drives north, so up the screen: its body runs up and down from its centre, not sideways
+  const { x, y } = heads["3"];
+  assert.ok(await topAlpha(page, x, y - 11) > 230 && await topAlpha(page, x, y + 11) > 230, "the body along the way it drives");
+  assert.ok(await topAlpha(page, x - 11, y) < 160 && await topAlpha(page, x + 11, y) < 160, "narrow across it");
+  // tapping it names the bus
+  await page.mouse.click(box.x + x, box.y + y);
+  await page.locator(".gamepop", { hasText: "Linje 3 mot Sentrum" }).waitFor();
+}, { viewport: { width: 390, height: 844 } }, { needsGl: true });
+
 t("game map mood: other buses as trails during a ride (no extra requests), rain over the map, nothing animates in zen or when idle", async env => {
   const { page, context } = env;
   await setupPage(env, { busLat: () => 60.45, gl: true, wx: { details: { precipitation_rate: 3 }, symbol: "rain" } });
@@ -970,9 +1005,9 @@ t("game map mood: other buses as trails during a ride (no extra requests), rain 
   await settle(page);
   const [{ x: hx, y: hy }] = await page.evaluate(() => window.__jakt.view().trailHeads());
   const box = await page.locator("#map").boundingBox();
-  // drawn above the fog (O1 is in unexplored land): the head's own colour on the top canvas, opaque
-  const headPx = await page.evaluate(([x, y]) => { const c = document.querySelector(".jakt-top"), pr = c.width / c.clientWidth; return [...c.getContext("2d").getImageData(Math.round(x * pr), Math.round(y * pr), 1, 1).data]; }, [hx, hy]);
-  assert.ok(headPx[3] > 240, "head over the fog: " + headPx);
+  // drawn above the fog, in full: O1 is close to the ride's bus, inside what the player sees around it
+  const headA = await topAlpha(page, hx, hy);
+  assert.ok(headA > 240, "head over the fog: " + headA);
   assert.ok(hx > 5 && hy > 5 && hx < box.width - 5 && hy < box.height - 5, `head in view: ${hx},${hy}`);
   await page.mouse.click(box.x + hx, box.y + hy);
   await page.locator(".gamepop", { hasText: "Linje 3 mot Sentrum" }).waitFor();

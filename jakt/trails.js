@@ -40,7 +40,7 @@ export function stepTrails(trails, vehicles, now, { skip = null, near = () => tr
     else if (last && t < last.t) pts = prev;   // an older report than we have: ignore it
     else pts = [...prev, { lat: v.lat, lon: v.lon, t }];
     pts = prune(pts);
-    if (pts.length) out.set(v.vehicleId, { line: v.line, dest: v.dest, pts });
+    if (pts.length) out.set(v.vehicleId, { line: v.line, dest: v.dest, bearing: Number.isFinite(v.bearing) ? v.bearing : null, pts });
   }
   return out;
 }
@@ -51,7 +51,7 @@ export const nearTo = (centre, bounds = null, m = TRAILS.NEAR_M) => p =>
 // GeoJSON for the map: each bus's trail as one line (oldest point first) to be drawn as a smoothed,
 // tapering streak, with the opacity of its tail `a0` and its head `a1` by age; a jump of more than
 // BREAK_M between two polls breaks it into separate lines (no straight line across town). A glowing
-// head per bus with { line, dest, c }. Only buses that have moved (two points or more: a bus that
+// head per bus with { line, dest, c, b } (b: the feed's bearing, degrees, or null). Only buses that have moved (two points or more: a bus that
 // stands still keeps one): no glowing dots for parked buses.
 export function trailFeatures(trails, now, maxAgeMs = TRAILS.MAX_AGE_MS) {
   const lines = [], heads = [];
@@ -70,7 +70,7 @@ export function trailFeatures(trails, now, maxAgeMs = TRAILS.MAX_AGE_MS) {
     }
     flush();
     const h = tr.pts.at(-1);
-    heads.push({ type: "Feature", properties: { id, line: tr.line, dest: tr.dest || "", c }, geometry: { type: "Point", coordinates: [h.lon, h.lat] } });
+    heads.push({ type: "Feature", properties: { id, line: tr.line, dest: tr.dest || "", c, b: Number.isFinite(tr.bearing) ? tr.bearing : null }, geometry: { type: "Point", coordinates: [h.lon, h.lat] } });
   }
   return { lines: { type: "FeatureCollection", features: lines }, heads: { type: "FeatureCollection", features: heads } };
 }

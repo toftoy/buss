@@ -73,7 +73,7 @@ export const litBusHtml = (b, o) => `<div class="rbus lit${o.rail ? " rail" : ""
 
 // The other buses' trails: a ribbon along the smoothed curve (trails.js streak) that tapers from `w` px
 // at the head to nothing at the tail, filled in one go (no dots where the steps join)
-const TRAIL_PILL_ZOOM = 15;   // MapLibre zoom where a trail's head shows its line number
+const TRAIL_PILL_ZOOM = 15;   // MapLibre zoom from where a trail's head is a bus with its line number on the roof
 export function ribbon(pts, w) {
   let len = 0; const at = [0];
   for (let i = 1; i < pts.length; i++) at.push(len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
@@ -200,24 +200,34 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   map.getCanvas().after(fog, top, rain);
   const precip = createPrecip(rain, el);
   const fx = fog.getContext("2d"), tx = top.getContext("2d");
+  // The fog's mask (how deep in the fog each pixel is), off screen and only while there are trails: it is
+  // taken out of them, and read back for which of their buses are in the fog (so it is kept in memory)
+  const mask = document.createElement("canvas"), mx = mask.getContext("2d", { willReadFrequently: true });
   let ahead = null;   // [[lat, lon], …] or null
   // The player sees the land around them: a soft clearing in the fog at the blue dot and at the ride's
   // bus (only drawn, never stored as explored)
   const vision = { me: null, bus: null };
   const VISION_M = 140;
+  const VISION_FALLOFF = [[0, 1], [0.42, 0.98], [0.58, 0.88], [0.72, 0.62], [0.84, 0.32], [0.93, 0.1], [1, 0]];   // ~smoothstep
+  // How much of a trail is taken away deep in the fog: what is left is a ghost (0.1 in weather fog)
+  const GHOST = 0.84;
   let explore = { lines: [], dots: [] }, extra = { lines: [], dots: [] }, fogVersion = 0, fogSig = null;
   const stats = { draws: 0, ms: 0, lastMs: 0, points: 0 };
   // The other buses' trails (trails.js trailFeatures) on the top canvas, above the fog: the life the ride
-  // passes shows in unexplored land too. Brighter at night; a dark edge by day so the pale colours read.
+  // passes shows in unexplored land too, but only as a ghost there (drawFog takes the fog's mask out of
+  // them afterwards), and a bus in the fog has no lights. Brighter at night; a dark edge by day so the
+  // pale colours read. fogOf(x, y): how deep in the fog a CSS pixel is, 0..1 (null: no fog).
   let trails = null, trailHeads = [];
-  function drawTrails(project, tpr) {
+  // returns the box [x0, y0, x1, y1] (CSS px) the trails' centre lines and heads lie in, or null
+  function drawTrails(project, tpr, fogOf) {
     trailHeads = [];
-    if (!trails?.heads.features.length) return;
+    if (!trails?.heads.features.length) return null;
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
     const g = lights.glow, day = Math.max(0, 1 - light.night), z = map.getZoom();
     tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.lineJoin = "round";
     // on screen, or not far off it: a point behind the camera (a tilted map) or far away would draw nonsense
     const W = tx.canvas.width / tpr, H = tx.canvas.height / tpr, M = 2 * Math.max(W, H);
-    const runs = [];
+    const runs = [], ends = new Map();   // a bus's id → the screen curve its trail ends with
     for (const f of trails.lines.features) {
       let run = [];
       for (const [lo, la] of f.geometry.coordinates) {
@@ -229,6 +239,8 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     }
     for (const [f, run] of runs) {
       const pts = streak(run);
+      ends.set(f.properties.id, pts);
+      for (const p of pts) { box[0] = Math.min(box[0], p[0]); box[1] = Math.min(box[1], p[1]); box[2] = Math.max(box[2], p[0]); box[3] = Math.max(box[3], p[1]); }
       const { c, a0, a1 } = f.properties, [r, gg, b] = parseColour(c);
       const tail = pts[0], head = pts.at(-1);
       const grad = (k, col = [r, gg, b]) => {   // fades towards the tail
@@ -244,29 +256,72 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       tx.fillStyle = grad(0.95, day > 0.5 ? [255, 255, 255] : [Math.round(r + (255 - r) * 0.6), Math.round(gg + (255 - gg) * 0.6), Math.round(b + (255 - b) * 0.6)]);
       tx.fill(ribbon(pts, 2));
     }
-    // the heads: a glow, and zoomed in a small bus pill with the line number (a glowing dot further out)
-    tx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif"; tx.textAlign = "center"; tx.textBaseline = "middle";
+    // the heads: a small bus seen from above, turned the way it drives (a short one further out); its
+    // headlights at dusk and night, only out of the fog
+    const lamps = Math.max(light.night, 0.8 * light.dusk), near = z >= TRAIL_PILL_ZOOM;
+    tx.font = "800 10px system-ui, -apple-system, 'Segoe UI', sans-serif"; tx.textAlign = "center"; tx.textBaseline = "middle";
     for (const f of trails.heads.features) {
-      const [lo, la] = f.geometry.coordinates, [x, y, w] = project(la, lo), { c, line } = f.properties;
+      const [lo, la] = f.geometry.coordinates, [x, y, w] = project(la, lo), { id, c, b } = f.properties;
       if (!(w > 0)) continue;
       trailHeads.push({ x, y, f });
-      const R = 12 + 6 * g, halo = tx.createRadialGradient(x, y, 0, x, y, R);
-      const [hr, hg, hb] = parseColour(c);
-      halo.addColorStop(0, c); halo.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);   // no grey fringe
-      tx.globalAlpha = 0.35 + 0.4 * g; tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, R, 0, 2 * Math.PI); tx.fill(); tx.globalAlpha = 1;
-      if (z >= TRAIL_PILL_ZOOM) {
-        const text = String(line ?? ""), w = Math.max(18, tx.measureText(text).width + 10), h = 16;
-        if (day > 0) { tx.shadowColor = `rgba(20,28,40,${0.35 * day})`; tx.shadowBlur = 3 * tpr; tx.shadowOffsetY = 1 * tpr; }
-        tx.beginPath(); tx.roundRect(x - w / 2, y - h / 2, w, h, h / 2); tx.fillStyle = c; tx.fill();
-        tx.shadowColor = "transparent"; tx.shadowBlur = 0; tx.shadowOffsetY = 0;
-        tx.lineWidth = 1.5; tx.strokeStyle = "#fff"; tx.stroke();
-        tx.fillStyle = luminance(c) > 0.45 ? "#1d2430" : "#fff"; tx.fillText(text, x, y + 0.5);
-      } else {
-        tx.beginPath(); tx.arc(x, y, 4, 0, 2 * Math.PI); tx.fillStyle = c; tx.fill();
-        tx.lineWidth = 1.5; tx.strokeStyle = "#fff"; tx.stroke();
+      const fogHere = fogOf ? fogOf(x, y) : 0, lit = lamps > 0.15 && fogHere < 0.5 ? lamps : 0;
+      box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y);
+      drawBus(x, y, headingOn(x, y, ends.get(id), b, project, la, lo), f.properties, { near, g, day, lit, tpr });
+    }
+    return box;
+  }
+  // Which way a trail's head points on screen (radians, 0 = right): along the end of its drawn trail
+  // (so it never disagrees with the ribbon), else the feed's bearing, else up
+  function headingOn(x, y, pts, b, project, la, lo) {
+    if (pts && Math.hypot(pts.at(-1)[0] - x, pts.at(-1)[1] - y) < 4) {
+      const e = pts.at(-1);
+      for (let i = pts.length - 2; i >= 0; i--) if (Math.hypot(e[0] - pts[i][0], e[1] - pts[i][1]) >= 4) return Math.atan2(e[1] - pts[i][1], e[0] - pts[i][0]);
+    }
+    if (Number.isFinite(b)) {   // a point 20 m ahead along the bearing, projected (a tilted, turned map)
+      const D = Math.PI / 180, q = project(la + Math.cos(b * D) * 20 / 111320, lo + Math.sin(b * D) * 20 / (111320 * Math.cos(la * D)));
+      if (q[2] > 0 && Math.hypot(q[0] - x, q[1] - y) > 0.5) return Math.atan2(q[1] - y, q[0] - x);
+    }
+    return -Math.PI / 2;
+  }
+  // A bus from above on the top canvas, at (x, y) heading `ang`: a rounded body in the line colour with a
+  // white rim (it reads on the pale roads and on the dark night land), a dark windscreen at the front and
+  // the line number on the roof (never upside down); `lit` 0..1: headlights with a short, soft beam and
+  // red tail lights. Further out (near: false) just a small bus-shaped capsule.
+  function drawBus(x, y, ang, { c, line }, { near, g, day, lit, tpr }) {
+    const [r, gg, b] = parseColour(c);
+    // a soft glow in the line colour under it (stronger at night)
+    const R = (near ? 16 : 10) + 4 * g, halo = tx.createRadialGradient(x, y, 0, x, y, R);
+    halo.addColorStop(0, `rgba(${r},${gg},${b},${0.2 + 0.3 * g})`); halo.addColorStop(1, `rgba(${r},${gg},${b},0)`);   // no grey fringe
+    tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, R, 0, 2 * Math.PI); tx.fill();
+    const text = String(line ?? ""), L = near ? Math.max(28, tx.measureText(text).width + 17) : 13, Wd = near ? 13 : 7.5;
+    tx.save(); tx.translate(x, y); tx.rotate(ang);
+    if (lit) {   // the beam: a short fan of warm light ahead, fading out
+      const f0 = L / 2, f1 = f0 + (near ? 22 : 11), beam = tx.createLinearGradient(f0, 0, f1, 0);
+      beam.addColorStop(0, `rgba(255,232,170,${0.34 * lit})`); beam.addColorStop(1, "rgba(255,232,170,0)");
+      tx.beginPath(); tx.moveTo(f0, -Wd * 0.4); tx.lineTo(f1, -Wd * 0.95); tx.lineTo(f1, Wd * 0.95); tx.lineTo(f0, Wd * 0.4); tx.closePath();
+      tx.fillStyle = beam; tx.fill();
+    }
+    if (day > 0) { tx.shadowColor = `rgba(20,28,40,${0.38 * day})`; tx.shadowBlur = 3 * tpr; tx.shadowOffsetY = 1 * tpr; }
+    tx.beginPath(); tx.roundRect(-L / 2, -Wd / 2, L, Wd, near ? 3.5 : 2.5); tx.fillStyle = c; tx.fill();
+    tx.shadowColor = "transparent"; tx.shadowBlur = 0; tx.shadowOffsetY = 0;
+    tx.lineWidth = near ? 1.6 : 1.4; tx.strokeStyle = "#fff"; tx.stroke();
+    // the windscreen: a dark band across the front
+    tx.fillStyle = "rgba(16,24,36,0.82)";
+    if (near) { tx.beginPath(); tx.roundRect(L / 2 - 5.2, -Wd / 2 + 1.8, 3.6, Wd - 3.6, 1.2); tx.fill(); }
+    else { tx.fillRect(L / 2 - 3.4, -Wd / 2 + 1.4, 2, Wd - 2.8); }
+    if (lit) {
+      tx.fillStyle = `rgba(255,246,214,${0.6 + 0.4 * lit})`;
+      for (const s of [-1, 1]) { tx.beginPath(); tx.arc(L / 2 - 0.6, s * (Wd / 2 - (near ? 2.4 : 1.6)), near ? 1.6 : 1.1, 0, 2 * Math.PI); tx.fill(); }
+      if (near) {
+        tx.fillStyle = `rgba(255,70,70,${0.55 + 0.4 * lit})`;
+        for (const s of [-1, 1]) { tx.beginPath(); tx.arc(-L / 2 + 0.8, s * (Wd / 2 - 2.4), 1.2, 0, 2 * Math.PI); tx.fill(); }
       }
     }
-    tx.globalAlpha = 1;
+    if (near && text) {   // the line number on the roof, between the rear and the windscreen, upright
+      tx.translate(-2.6, 0); if (Math.cos(ang) < -0.01) tx.rotate(Math.PI);
+      tx.fillStyle = luminance(c) > 0.45 ? "#1d2430" : "#fff"; tx.fillText(text, 0, 0.6);
+    }
+    tx.restore();
   }
   // Tapping a trail's head (the canvas lets taps through to the map): «Linje 3 mot Sentrum»
   const headAt = pt => trailHeads.find(h => (h.x - pt.x) ** 2 + (h.y - pt.y) ** 2 <= 16 * 16);
@@ -301,11 +356,82 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       return [(m[0] * x + m[4] * y + m[12]) / w, (m[1] * x + m[5] * y + m[13]) / w, w];   // w <= 0: behind the camera
     } : (lat, lon) => { const p = map.project([lon, lat]); return [p.x, p.y, 1]; };
     const t0 = performance.now();
-    // the route ahead, crisp (full resolution), dotted in the line colour
+    // The fog: the haze pattern with the explored corridors and the vision circles cut out, soft at the edge
+    const pr = FOG_SCALE, fw = Math.ceil(W * pr), fh = Math.ceil(H * pr);
+    if (fog.width !== fw || fog.height !== fh) { fog.width = fw; fog.height = fh; fog.style.width = fw / pr + "px"; fog.style.height = fh / pr + "px"; }
+    fx.setTransform(1, 0, 0, 1, 0, 0);
+    fx.globalCompositeOperation = "source-over"; fx.globalAlpha = 1;
+    fx.clearRect(0, 0, fw, fh);
+    const fogOn = map.getZoom() + 1 >= FOG_MIN_ZOOM;   // zoomed far out: no fog
+    let fogOf = null, points = 0;
+    if (fogOn) {
+      const pat = hazePattern(), ws0 = tr?.worldSize || 512, S = 2 * NOISE;   // one tile = 512 fog px = 1024 CSS px
+      const ox = -((c.lng + 180) / 360 * ws0) * pr + fw / 2, oy = -((0.5 - Math.log(Math.tan(Math.PI / 4 + c.lat * D / 2)) / (2 * Math.PI)) * ws0) * pr + fh / 2;
+      try { pat.setTransform(new DOMMatrix([2, 0, 0, 2, ((ox % S) + S) % S, ((oy % S) + S) % S])); } catch {}
+      fx.globalAlpha = parseColour(pal.haze)[3]; fx.fillStyle = pat; fx.fillRect(0, 0, fw, fh); fx.globalAlpha = 1;
+      const rows = radiusRows(W, H);
+      const radiusAt = (y, m) => {
+        if (y <= 0) return m / rows[0].mpp;
+        if (y >= H) return m / rows[8].mpp;
+        const k = Math.min(7, Math.floor(y / H * 8)), f = (y - rows[k].y) / (rows[k + 1].y - rows[k].y);
+        return m / (rows[k].mpp + (rows[k + 1].mpp - rows[k].mpp) * f);
+      };
+      const b = map.getBounds(), vb = { minLat: b.getSouth(), maxLat: b.getNorth(), minLon: b.getWest(), maxLon: b.getEast() };
+      const st = fogStrokes([...explore.lines, ...extra.lines], [...explore.dots, ...extra.dots], project, radiusAt, vb);
+      points = st.points;
+      const paths = st.buckets.map(bk => {
+        const p = new Path2D();
+        for (let i = 0; i < bk.segs.length; i += 4) { p.moveTo(bk.segs[i], bk.segs[i + 1]); p.lineTo(bk.segs[i + 2], bk.segs[i + 3]); }
+        for (let i = 0; i < bk.dots.length; i += 2) { p.moveTo(bk.dots[i], bk.dots[i + 1]); p.lineTo(bk.dots[i] + 0.01, bk.dots[i + 1]); }   // a round cap = a disc
+        return { r: bk.r, p };
+      });
+      const eyes = [vision.me, vision.bus].filter(Boolean).map(v => {
+        const [x, y, w] = project(v.lat, v.lon), r = radiusAt(y, VISION_M) * 1.15;
+        return w > 0 && x > -r && y > -r && x < W + r && y < H + r ? { x, y, r } : null;
+      }).filter(Boolean);
+      // cut the explored land and what the player sees out of the haze (destination-out)
+      const clearOut = (x, q) => {
+        x.setTransform(q, 0, 0, q, 0, 0); x.globalCompositeOperation = "destination-out";
+        x.lineCap = "round"; x.lineJoin = "round";
+        for (const [k, a] of [[1.7, 0.12], [1.4, 0.25], [1.18, 0.45], [1, 1]]) {   // a feathered edge: wider, fainter passes first (and the upscaling)
+          x.globalAlpha = a;
+          for (const { r, p } of paths) { x.lineWidth = 2 * r * k; x.stroke(p); }
+        }
+        // what the player sees around them: a clearing that thins out gently into the mist (a smooth
+        // fall-off over its outer half, no rim), so it reads as clearer air, not as a spotlight
+        for (const { x: ex, y: ey, r } of eyes) {
+          const g = x.createRadialGradient(ex, ey, 0, ex, ey, r);
+          for (const [t, a] of VISION_FALLOFF) g.addColorStop(t, `rgba(0,0,0,${a})`);
+          x.globalAlpha = 1; x.fillStyle = g; x.beginPath(); x.arc(ex, ey, r, 0, 2 * Math.PI); x.fill();
+        }
+        x.globalCompositeOperation = "source-over"; x.globalAlpha = 1;
+      };
+      clearOut(fx, pr);
+      if (trails) {   // the same cut out of an opaque mask in memory, read back once: how deep in the fog each trail point lies
+        mx.setTransform(1, 0, 0, 1, 0, 0); mx.globalCompositeOperation = "source-over"; mx.globalAlpha = 1;
+        const q = pr / 2, mw = Math.ceil(W * q), mh = Math.ceil(H * q);   // coarser still: a quarter of the fog's pixels
+        if (mask.width !== mw || mask.height !== mh) { mask.width = mw; mask.height = mh; }
+        mx.fillStyle = "#000"; mx.fillRect(0, 0, mw, mh);
+        clearOut(mx, q);
+        const md = mx.getImageData(0, 0, mw, mh).data;
+        fogOf = (x, y) => md[(Math.min(mh - 1, Math.max(0, Math.round(y * q))) * mw + Math.min(mw - 1, Math.max(0, Math.round(x * q)))) * 4 + 3] / 255;
+      }
+    }
+    // Above the fog: the other buses' trails, ghosts where the fog lies, then the route ahead, crisp
+    // (full resolution), dotted in the line colour (never hazed)
     const tw = cv.width, th = cv.height, tpr = tw / W;
     if (top.width !== tw || top.height !== th) { top.width = tw; top.height = th; top.style.width = W + "px"; top.style.height = H + "px"; }
     tx.setTransform(1, 0, 0, 1, 0, 0); tx.clearRect(0, 0, tw, th);
-    drawTrails(project, tpr);
+    const box = drawTrails(project, tpr, fogOf);
+    if (fogOf && box) {   // the fog's mask taken out of the trails (only around them): ghosts in the fog, in full where it is clear
+      const m = 40, x0 = Math.max(0, box[0] - m), y0 = Math.max(0, box[1] - m), x1 = Math.min(W, box[2] + m), y1 = Math.min(H, box[3] + m);
+      if (x1 > x0 && y1 > y0) {
+        const q = mask.width / W;
+        tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.globalCompositeOperation = "destination-out"; tx.globalAlpha = light.fog ? 0.9 : GHOST;
+        tx.drawImage(mask, x0 * q, y0 * q, (x1 - x0) * q, (y1 - y0) * q, x0, y0, x1 - x0, y1 - y0);
+        tx.globalCompositeOperation = "source-over"; tx.globalAlpha = 1;
+      }
+    }
     if (ahead?.length >= 2) {
       tx.setTransform(tpr, 0, 0, tpr, 0, 0);
       tx.beginPath(); for (const [la, lo] of ahead) { const p = project(la, lo); tx.lineTo(p[0], p[1]); }
@@ -313,48 +439,10 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       tx.lineWidth = 7; tx.strokeStyle = dark ? "rgba(0,0,0,.55)" : "rgba(255,255,255,.9)"; tx.stroke();   // a halo so the dots read on any colour
       tx.lineWidth = 4.5; tx.strokeStyle = rideColour; tx.stroke(); tx.setLineDash([]);
     }
-    const pr = FOG_SCALE, fw = Math.ceil(W * pr), fh = Math.ceil(H * pr);
-    if (fog.width !== fw || fog.height !== fh) { fog.width = fw; fog.height = fh; fog.style.width = fw / pr + "px"; fog.style.height = fh / pr + "px"; }
-    fx.setTransform(1, 0, 0, 1, 0, 0);
-    fx.globalCompositeOperation = "source-over"; fx.globalAlpha = 1;
-    fx.clearRect(0, 0, fog.width, fog.height);
-    if (map.getZoom() + 1 < FOG_MIN_ZOOM) { stats.draws++; return; }   // zoomed far out: no fog
-    const pat = hazePattern(), ws0 = tr?.worldSize || 512, S = 2 * NOISE;   // one tile = 512 fog px = 1024 CSS px
-    const ox = -((c.lng + 180) / 360 * ws0) * pr + fw / 2, oy = -((0.5 - Math.log(Math.tan(Math.PI / 4 + c.lat * D / 2)) / (2 * Math.PI)) * ws0) * pr + fh / 2;
-    try { pat.setTransform(new DOMMatrix([2, 0, 0, 2, ((ox % S) + S) % S, ((oy % S) + S) % S])); } catch {}
-    fx.globalAlpha = parseColour(pal.haze)[3]; fx.fillStyle = pat; fx.fillRect(0, 0, fog.width, fog.height); fx.globalAlpha = 1;
-    fx.setTransform(pr, 0, 0, pr, 0, 0);
-    fx.globalCompositeOperation = "destination-out";
-    const rows = radiusRows(W, H);
-    const radiusAt = (y, m) => {
-      if (y <= 0) return m / rows[0].mpp;
-      if (y >= H) return m / rows[8].mpp;
-      const k = Math.min(7, Math.floor(y / H * 8)), f = (y - rows[k].y) / (rows[k + 1].y - rows[k].y);
-      return m / (rows[k].mpp + (rows[k + 1].mpp - rows[k].mpp) * f);
-    };
-    const b = map.getBounds(), vb = { minLat: b.getSouth(), maxLat: b.getNorth(), minLon: b.getWest(), maxLon: b.getEast() };
-    const { buckets, points } = fogStrokes([...explore.lines, ...extra.lines], [...explore.dots, ...extra.dots], project, radiusAt, vb);
-    fx.lineCap = "round"; fx.lineJoin = "round";
-    const paths = buckets.map(bk => {
-      const p = new Path2D();
-      for (let i = 0; i < bk.segs.length; i += 4) { p.moveTo(bk.segs[i], bk.segs[i + 1]); p.lineTo(bk.segs[i + 2], bk.segs[i + 3]); }
-      for (let i = 0; i < bk.dots.length; i += 2) { p.moveTo(bk.dots[i], bk.dots[i + 1]); p.lineTo(bk.dots[i] + 0.01, bk.dots[i + 1]); }   // a round cap = a disc
-      return { r: bk.r, p };
-    });
-    for (const [k, a] of [[1.7, 0.12], [1.4, 0.25], [1.18, 0.45], [1, 1]]) {   // a feathered edge: wider, fainter passes first (and the upscaling)
-      fx.globalAlpha = a;
-      for (const { r, p } of paths) { fx.lineWidth = 2 * r * k; fx.stroke(p); }
-    }
-    for (const v of [vision.me, vision.bus]) {
-      if (!v) continue;
-      const [x, y, w] = project(v.lat, v.lon), r = radiusAt(y, VISION_M);
-      if (!(w > 0) || x < -r || y < -r || x > W + r || y > H + r) continue;
-      const g = fx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, "rgba(0,0,0,1)"); g.addColorStop(0.45, "rgba(0,0,0,0.95)"); g.addColorStop(1, "rgba(0,0,0,0)");
-      fx.globalAlpha = 1; fx.fillStyle = g; fx.beginPath(); fx.arc(x, y, r, 0, 2 * Math.PI); fx.fill();
-    }
+    stats.draws++;
+    if (!fogOn) return;
     const ms = performance.now() - t0;
-    stats.draws++; stats.ms += ms; stats.lastMs = ms; stats.points = points;
+    stats.ms += ms; stats.lastMs = ms; stats.points = points;
   }
   map.on("render", drawFog);
 

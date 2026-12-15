@@ -65,7 +65,14 @@ test("trailFeatures: one line per bus (drawn as a smoothed streak), fading towar
   assert.deepEqual(h.geometry.coordinates, [5.33, 60.394]);
   assert.equal(h.properties.c, trailColour("3"));
   assert.equal(h.properties.dest, "Sentrum");
+  assert.equal(h.properties.b, null, "no bearing in the feed: none on the head (the map turns it along its trail)");
   assert.equal(trailColour("3"), trailColour("3"));
+});
+test("trailFeatures: the head carries the feed's latest bearing, when there is one", () => {
+  let tr = new Map();
+  for (let i = 0; i < 3; i++) tr = stepTrails(tr, [v("A", 60.39 + i * 0.001, T0 + i * 10000, { bearing: 10 * i }), v("B", 60.40 + i * 0.001, T0 + i * 10000, { bearing: "?" })], T0 + i * 10000);
+  const b = Object.fromEntries(trailFeatures(tr, T0 + 20000).heads.features.map(f => [f.properties.id, f.properties.b]));
+  assert.deepEqual(b, { A: 20, B: null });
 });
 test("trailFeatures: a jump of more than ~400 m between two polls breaks the trail (no straight line across town)", () => {
   let tr = new Map();
