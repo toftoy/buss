@@ -2,7 +2,11 @@
 // Pure: no screen, no network, no storage.
 import { dist } from "./geo.js";
 
-export const POINTS = { stop: 10, landmark: 25, treasure: 30, newSegment: 5, segment: 1 };
+export const POINTS = { stop: 10, landmark: 25, treasure: 30, newSegment: 5, segment: 1, boarding: 5, distance: 1 };
+// Points from the moment the bus is confirmed (boarding), then one per DISTANCE_STEP_M the bus drives with
+// the player on it, so the counter keeps ticking on a stretch ridden many times. A jump longer than
+// DISTANCE_JUMP_M between two samples (a glitch in the feed) is not counted; a tunnel's ~4 km is.
+export const DISTANCE_STEP_M = 250, DISTANCE_JUMP_M = 6000;
 export const RARITY_MULT = { common: 1, uncommon: 2, rare: 3 };
 export const ZEN_BONUS = 1.25;
 export const LANDMARK_M = 300;
@@ -58,6 +62,17 @@ export function applyRide(prev, summary, ctx = {}) {
   state.chain = state.lastRideEnd != null && summary.startedAt - state.lastRideEnd <= CHAIN_GAP_MS ? state.chain + 1 : 1;
   state.lastRideEnd = now;
 
+  events.push({ type: "boarding", id: "boarding", line: summary.line, zen: !!summary.path[0]?.zen, points: POINTS.boarding });
+  // distance: zen metres count ZEN_BONUS times; two events so the zen part shows as zen
+  const m = { plain: 0, zen: 0 };
+  for (let i = 1; i < summary.path.length; i++) {
+    const d = dist(summary.path[i - 1], summary.path[i]);
+    if (d <= DISTANCE_JUMP_M) m[summary.path[i].zen ? "zen" : "plain"] += d;
+  }
+  const plainPts = Math.floor(m.plain / DISTANCE_STEP_M) * POINTS.distance;
+  const zenPts = Math.floor((m.plain + m.zen * ZEN_BONUS) / DISTANCE_STEP_M) * POINTS.distance - plainPts;
+  if (plainPts > 0) events.push({ type: "distance", id: "distance", metres: Math.round(m.plain), zen: false, points: plainPts });
+  if (zenPts > 0) events.push({ type: "distance", id: "distance:zen", metres: Math.round(m.zen), zen: true, points: zenPts });
   for (const s of summary.stops) {
     const id = "stop:" + s.id;
     if (state.cards[id]) continue;

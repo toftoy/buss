@@ -91,7 +91,7 @@ test("eventKeys/newEvents: a stretch ridden twice is two events; only additions 
   assert.deepEqual(newEvents([a, b], [b]), []);
 });
 
-test("freshToasts: each stop, treasure and new stretch once; repeat stretches and badges never", () => {
+test("freshToasts: boarding at once, each stop, treasure and new stretch once; repeat stretches, distance and badges never", () => {
   const state = emptyState(); state.cards["stop:S1"] = { type: "stop", name: "Stopp 1", rarity: "common", at: 0 };
   state.segments["27:S0~S1"] = [0];
   let seen = new Set(), all = [];
@@ -99,7 +99,7 @@ test("freshToasts: each stop, treasure and new stretch once; repeat stretches an
     const r = freshToasts(seen, liveScore(state, rideTo(l), five, ctx)); seen = r.seen; all.push(r.toasts.map(t => t.type + ":" + (t.name || t.id)));
   }
   // Stopp 0 is where the player got on, before confirmation: not passed while recording (as in the final score)
-  assert.deepEqual(all, [[], ["stop:Stopp 1"], [], ["card:Stopp 2", "landmark:Merket", "treasure:Stopp 2", "segment:27:S1~S2", "level:level"], []]);
+  assert.deepEqual(all, [["boarding:boarding"], ["stop:Stopp 1"], [], ["card:Stopp 2", "landmark:Merket", "treasure:Stopp 2", "segment:27:S1~S2", "level:level"], []]);
 });
 
 test("toastText: Norwegian labels", () => {
