@@ -698,9 +698,12 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   assert.equal(await page.locator(".coin[role=button][tabindex='0'][aria-label$='ikke samlet ennå']").count(), (await coins(page)).length);
   assert.ok(await page.locator(".chest[role=button][tabindex='0'][aria-label^='Skatt: ']").count() >= 3);
   // an unexplored coin stands out from the haze around it (real pixels from a screenshot)
-  const [cx, cy] = await page.evaluate(() => {   // a grey coin well inside the map, with room for the haze sample beside it
+  const [cx, cy] = await page.evaluate(() => {   // an uncollected stop's sign well inside the map, with room for the haze sample beside it
     const m = document.getElementById("map").getBoundingClientRect();
-    return [...document.querySelectorAll(".coin.coin-grey")].map(e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })
+    // the sign's plate (beside the white bus on it): the stop is a small sign on a pole, its plate at the top of the marker
+    // (zoomed out only a small plain plate at the foot of the marker)
+    const far = !!document.querySelector(".coins-far");
+    return [...document.querySelectorAll(".coin.coin-grey")].map(e => { const r = e.getBoundingClientRect(); return far ? [Math.round(r.x + r.width / 2), Math.round(r.y + 28)] : [Math.round(r.x + 6), Math.round(r.y + 10)]; })
       .find(([x, y]) => x > m.left + 20 && x < m.right - 70 && y > m.top + 20 && y < m.bottom - 20);
   });
   await page.locator(".chest").evaluateAll(l => l.forEach(e => { e.style.visibility = "hidden"; }));   // a chest may stand over the coin

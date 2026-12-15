@@ -399,7 +399,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     }
     for (const [id, c] of coins) if (want.get(id)?.properties.coin !== c.coin) { c.m.remove(); coins.delete(id); }
     for (const [id, f] of want) if (!coins.has(id)) {
-      const { name, coin } = f.properties, m = marker("", `coin ${coin}`).setLngLat(f.geometry.coordinates).addTo(map), e = m.getElement();
+      const { name, coin } = f.properties, m = marker("", `coin ${coin}`, { anchor: "bottom" }).setLngLat(f.geometry.coordinates).addTo(map), e = m.getElement();
       e.style.zIndex = String(f.properties.rank); e.dataset.id = id;   // gold over grey
       pressable(e, `${name}: ${COIN_TEXT[coin]}`, () => popup(f.geometry.coordinates, `<b>${esc(name)}</b><br><span class="muted">${coin === "coin-grey" ? "Ta bussen forbi for å få kortet" : "Kortet er ditt"}</span>`));   // after addTo, which sets its own label
       coins.set(id, { m, coin });
@@ -474,7 +474,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       const want = new Map(list.map(t => [t.id, t]));
       for (const [id, c] of chests) if (!want.has(id) || want.get(id).opened !== c.opened) { c.m.remove(); chests.delete(id); }
       for (const [id, t] of want) if (!chests.has(id)) {
-        const m = marker(`<span class="ch-b">${t.opened ? CHEST_OPEN : CHEST}</span>`, `chest${t.opened ? " open" : ""}`, { anchor: "bottom", offset: [0, -6] });   // stands on its stop's coin
+        const m = marker(`<span class="ch-b">${t.opened ? CHEST_OPEN : CHEST}</span>`, `chest${t.opened ? " open" : ""}`, { anchor: "bottom", offset: [17, 1] });   // stands beside its stop's sign
         m.setLngLat([t.lon, t.lat]).addTo(map);
         const e = m.getElement(), label = `${t.opened ? "Funnet i dag" : "Skatt"}: ${t.item} ved ${t.name}`;
         e.title = label;

@@ -142,20 +142,28 @@ html.zen .rstop.next { animation: none; }   /* nothing moves behind the black ze
 .gltip { position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); white-space: nowrap; background: var(--panel); color: var(--fg);
   padding: 3px 8px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
 .chest { width: 30px; height: 28px; cursor: pointer; }
-/* Coins (stops): a small white stop disc with a bus until the card is yours, then a gold coin with a rim by
-   rarity; 24 px to tap. Drawn in ::before, since MapLibre sets the marker's own transform; smaller zoomed out */
-.coin { width: 24px; height: 24px; border-radius: 50%; cursor: pointer; }
-.coin::before { content: ""; position: absolute; inset: 0; border-radius: 50%; box-sizing: border-box; transition: transform .15s; }
-.coin.coin-grey::before { inset: 4px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='6' y='4' width='12' height='15' rx='3' fill='%2351627a'/%3E%3Crect x='8' y='6' width='8' height='5.5' rx='1' fill='%23fff'/%3E%3Ccircle cx='9' cy='15.5' r='1.1' fill='%23fff'/%3E%3Ccircle cx='15' cy='15.5' r='1.1' fill='%23fff'/%3E%3Crect x='7' y='18' width='3' height='2.6' rx='.8' fill='%2351627a'/%3E%3Crect x='14' y='18' width='3' height='2.6' rx='.8' fill='%2351627a'/%3E%3C/svg%3E") center / 13px no-repeat;
-  box-shadow: 0 0 0 1.5px rgba(64, 84, 108, .25), 0 0 0 4px rgba(255, 255, 255, .35), 0 1px 3px rgba(20, 30, 45, .3); }
-.coin.coin-common::before, .coin.coin-uncommon::before, .coin.coin-rare::before { background: radial-gradient(circle at 38% 34%, #fff3b0, #e9ad12 70%);
-  border: 2.5px solid #a9740a; box-shadow: inset 0 0 0 2px rgba(255,255,255,.35), 0 0 6px rgba(255, 200, 60, .55), 0 1px 3px rgba(0,0,0,.4); }
-.coin.coin-uncommon::before { border-color: #1f9d55; border-width: 3px; }
-.coin.coin-rare::before { border-color: #8b3fe0; border-width: 3.5px; }
-.coin.coin-rare::after { content: "★"; position: absolute; inset: 0; display: grid; place-items: center; font: 700 11px/1 var(--body); color: #8b3fe0; }
-[data-mood="night"] .coin.coin-grey::before { opacity: .8; }   /* low emphasis: the white discs would glare at night */
-.coins-far .coin::before { transform: scale(.72); }
-.coins-far .coin.coin-rare::after { font-size: 8px; }
+/* Stops: a small bus-stop sign standing on a short pole (the foot of the pole on the stop), slate with a white
+   bus until the card is yours, then gold with a rim by rarity. The sign is drawn in ::before and the pole in
+   ::after, since MapLibre sets the marker's own transform; zoomed out only a small plate on the stop. 24 × 34 px to tap */
+.coin { width: 24px; height: 34px; cursor: pointer;
+  background: radial-gradient(ellipse 7px 2.5px at 50% calc(100% - 2px), rgba(20, 28, 40, .3), rgba(20, 28, 40, 0)); }
+.coin::before { content: ""; position: absolute; left: 2px; top: 0; width: 20px; height: 20px; border-radius: 6px; box-sizing: border-box; z-index: 1;
+  border: 2px solid #fff; background: #4b5d78 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='5' y='3' width='14' height='15' rx='3' fill='%23ffffff'/%3E%3Crect x='7' y='5' width='10' height='6' rx='1.2' fill='%234b5d78'/%3E%3Ccircle cx='8.5' cy='14.5' r='1.2' fill='%234b5d78'/%3E%3Ccircle cx='15.5' cy='14.5' r='1.2' fill='%234b5d78'/%3E%3Crect x='6.5' y='17' width='3' height='3' rx='.8' fill='%23ffffff'/%3E%3Crect x='14.5' y='17' width='3' height='3' rx='.8' fill='%23ffffff'/%3E%3C/svg%3E") center / 14px no-repeat;
+  box-shadow: 0 1px 3px rgba(15, 22, 35, .4); transform-origin: 50% 100%; transition: transform .15s; }
+.coin::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 1.5px;
+  background: linear-gradient(90deg, #c9d0d8, #7d8693); }
+.coin.coin-common::before, .coin.coin-uncommon::before, .coin.coin-rare::before { border-color: #a9740a;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='5' y='3' width='14' height='15' rx='3' fill='%236b4300'/%3E%3Crect x='7' y='5' width='10' height='6' rx='1.2' fill='%23ffd75e'/%3E%3Ccircle cx='8.5' cy='14.5' r='1.2' fill='%23ffd75e'/%3E%3Ccircle cx='15.5' cy='14.5' r='1.2' fill='%23ffd75e'/%3E%3Crect x='6.5' y='17' width='3' height='3' rx='.8' fill='%236b4300'/%3E%3Crect x='14.5' y='17' width='3' height='3' rx='.8' fill='%236b4300'/%3E%3C/svg%3E") center / 14px no-repeat, radial-gradient(circle at 35% 30%, #fff3b0, #f1b61a 70%);
+  box-shadow: 0 0 7px rgba(255, 196, 40, .7), 0 1px 3px rgba(60, 40, 0, .45); }
+.coin.coin-uncommon::before { border-color: #1f9d55; border-width: 2.5px; }
+.coin.coin-rare::before { border-color: #8b3fe0; border-width: 3px; box-shadow: 0 0 9px rgba(160, 90, 255, .75), 0 1px 3px rgba(60, 40, 0, .45); }
+.coin.coin-common::after, .coin.coin-uncommon::after, .coin.coin-rare::after { background: linear-gradient(90deg, #f3d57a, #a9740a); }
+[data-mood="night"] .coin.coin-grey::before { opacity: .85; }   /* low emphasis at night */
+.coins-far .coin { background: none; }
+.coins-far .coin::before { transform: translateY(14px) scale(.6); }   /* zoomed out: a small plate on the stop, no pole */
+.coins-far .coin::after { display: none; }
+.coins-far .coin.coin-grey::before { background-image: none; }   /* and plain: no glyph that small */
+.coins-far .coin.coin-common::before, .coins-far .coin.coin-uncommon::before, .coins-far .coin.coin-rare::before { background: radial-gradient(circle at 35% 30%, #fff3b0, #f1b61a 70%); }
 .coin:focus-visible, .chest:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
 .chest .ch-b { display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
 .chest svg { display: block; width: 100%; height: 100%; }
