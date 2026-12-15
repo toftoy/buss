@@ -9,9 +9,10 @@ export const TRAILS = {
   SAME_M: 4,               // a bus that has not moved: its last point is refreshed, not repeated
   BREAK_M: 400             // a jump longer than this between two polls is not drawn as a line: the trail breaks there
 };
-// A colour per line (the feed has no line colours): the same line always gets the same one. Clear,
-// mid-light hues: the edge of a white-cored streak by day, the glow at night
-const HUES = ["#f5a623", "#1fa8f0", "#f0568a", "#12b3a8", "#9a6bff", "#ff7a3d"];
+// A colour per line (the feed has no line colours): the same line always gets the same one. Only cool,
+// luminous hues (cyan, sky blue, indigo, violet, teal), so a trail never clashes with the warm land, the
+// roads, Bybanen's rose or the gold coins: the edge of a white-cored streak by day, the glow at night
+export const HUES = ["#1ec8e6", "#3a9dff", "#5f6dff", "#9161ff", "#14b8a6", "#38bdf8", "#7c5cf0", "#22b8c8"];
 export function trailColour(line) {
   let h = 0;
   for (const ch of String(line || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;

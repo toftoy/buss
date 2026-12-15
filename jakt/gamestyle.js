@@ -7,11 +7,11 @@ export const COIN_MINZOOM = 14;   // MapLibre zoom where stop coins appear (map-
 export const PATH_MINZOOM = 16;   // footways and paths: only zoomed well in, and then as faint lines
 export const PALETTE = {
   light: { background: "#f4efe2", forest: "#79c47a", park: "#a7de8c", water: "#5ec3f3", ice: "#f4fbff", sand: "#f6e3a4", residential: "#efe6d2",
-    building: "#e9dccb", building3d: "#f3e6d6", motorway: "#ff9566", primary: "#ffbf6e", secondary: "#ffe196", minor: "#ffffff", casing: "#e0d2b8",
+    building: "#e9dccb", building3d: "#f3e6d6", motorway: "#fff1dc", primary: "#fff5e6", secondary: "#fffaf2", minor: "#ffffff", casing: "#dcd3c6",
     path: "#fffdf6", plaza: "#efe8da", rail: "#a9adbc", transit: "#b88aa8",
     text: "#2b2a26", minorText: "#5d594f", halo: "#ffffff", haze: "rgba(236,242,249,0.6)" },
   dark: { background: "#1c231f", forest: "#1d5a34", park: "#2a6f40", water: "#1a65a6", ice: "#c9d6de", sand: "#8a7440", residential: "#242b26",
-    building: "#3a342c", building3d: "#4b443a", motorway: "#e8622b", primary: "#d98a2e", secondary: "#b99a3c", minor: "#4a514c", casing: "#121614",
+    building: "#3a342c", building3d: "#4b443a", motorway: "#6b6a63", primary: "#626460", secondary: "#585d59", minor: "#4a514c", casing: "#121614",
     path: "#4d5a50", plaza: "#2b322d", rail: "#6d7480", transit: "#b8506e",
     text: "#eef2ef", minorText: "#c5ccc7", halo: "#111614", haze: "rgba(14,20,30,0.58)" }
 };

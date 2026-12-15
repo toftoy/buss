@@ -4,10 +4,10 @@
 import { PALETTE, labelContrastUnderHaze } from "./gamestyle.js";
 
 // The night look, the same for light and dark UI (light UI keeps a little more light): deep blue land,
-// warm lit 3D buildings, sodium-orange street glow along the road casings, light labels
+// warm lit 3D buildings, dark slate streets with a faint warm glow along their edges, light labels
 export const NIGHT = {
   background: "#141b26", forest: "#16301f", park: "#1d3d29", water: "#0c2442", ice: "#7d8fa1", sand: "#3d3626", residential: "#19202c",
-  building: "#262732", building3d: "#5c4a3a", motorway: "#e0782c", primary: "#c88a3c", secondary: "#9a7d45", minor: "#3d3f4a", casing: "#5e4524",
+  building: "#262732", building3d: "#5c4a3a", motorway: "#565662", primary: "#4f505c", secondary: "#474956", minor: "#3d3f4a", casing: "#54402c",
   path: "#2c3140", plaza: "#171e2b", rail: "#59607a", transit: "#a24a6a",
   text: "#e9edf3", minorText: "#b9c0cc", halo: "#0a0e15", haze: "rgba(7,12,26,0.62)"
 };
@@ -72,7 +72,8 @@ export function moodPalette(light, dark = false) {
     if (light.overcast) v = shade(desaturate(v, 0.3 * light.overcast * day), 0.07 * light.overcast * day);
     if (light.wet && ROADS.includes(k) && k !== "casing") v = mix(v, SHEEN, 0.22);
     if (light.wet && k === "background") v = shade(v, 0.05);
-    if (light.dusk) v = shade(mix(v, DUSK_WARM, 0.2 * light.dusk), 0.12 * light.dusk);
+    // dusk: a warm light over the land; the roads only take half of it (they stay neutral under the trails)
+    if (light.dusk) v = shade(mix(v, DUSK_WARM, (ROADS.includes(k) ? 0.1 : 0.2) * light.dusk), 0.12 * light.dusk);
     if (nightMix) v = mix(v, NIGHT[k], nightMix);
     c[k] = v;
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stepTrails, trailFeatures, trailSig, nearTo, trailColour, streak, TRAILS } from "../trails.js";
+import { stepTrails, trailFeatures, trailSig, nearTo, trailColour, streak, TRAILS, HUES } from "../trails.js";
 
 const T0 = Date.parse("2026-03-01T18:00:00Z");
 const v = (id, lat, t = T0, o = {}) => ({ vehicleId: id, line: "3", dest: "Sentrum", lat, lon: 5.33, updated: t, ...o });
@@ -100,4 +100,21 @@ test("streak: a smooth curve through every point of the trail, without overshoot
   assert.ok(s.every(([x, y]) => x >= -16 && x <= 416 && y >= -16 && y <= 326), JSON.stringify(s.find(([x, y]) => x < -16 || x > 416 || y < -16 || y > 326)));
   assert.ok(s.length > 40);
   assert.deepEqual(streak([[0, 0], [5, 5]]), [[0, 0], [5, 5]], "two points: a straight line");
+});
+test("trailColour: only cool, luminous hues (teal to violet), whatever the line — never red, orange, yellow or pink", () => {
+  const hsl = c => { const n = parseInt(c.slice(1), 16), [r, g, b] = [n >> 16 & 255, n >> 8 & 255, n & 255].map(v => v / 255);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    const h = d === 0 ? 0 : mx === r ? 60 * (((g - b) / d) % 6) : mx === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+    return { h: (h + 360) % 360, s: d / (1 - Math.abs(mx + mn - 1) || 1), l: (mx + mn) / 2 }; };
+  assert.ok(HUES.length >= 5);
+  const lines = [...Array(300).keys()].map(String).concat(["50E", "1", "2", "3", "4", "5", "6", "20", "N60", "", null, "Flybussen"]);
+  const used = new Set();
+  for (const line of lines) {
+    const c = trailColour(line), { h, s, l } = hsl(c);
+    used.add(c);
+    assert.ok(HUES.includes(c));
+    assert.ok(h >= 165 && h <= 275, `${line}: ${c} hue ${h.toFixed(0)}`);
+    assert.ok(s >= 0.6 && l >= 0.4 && l <= 0.75, `${line}: ${c} luminous`);
+  }
+  assert.ok(used.size >= 5, "lines spread over the hues: " + used.size);
 });

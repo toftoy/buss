@@ -45,7 +45,10 @@ test("moodPalette: the plain game palette by day; darker towards night; warm at 
     assert.ok(luminance(night.background) < 0.05, night.background);
     assert.ok(luminance(night.text) > 0.7, "light labels at night");
     // warm lit buildings and street glow at night: red over blue
-    for (const k of ["building3d", "casing", "primary"]) { const [r, , b] = parseColour(night[k]); assert.ok(r > b + 30, `${k} ${night[k]}`); }
+    // warm lit buildings and a faint warm glow along the street edges at night; the streets themselves dark slate
+    { const [r, , b] = parseColour(night.building3d); assert.ok(r > b + 30, `building3d ${night.building3d}`); }
+    { const [r, , b] = parseColour(night.casing); assert.ok(r > b + 15, `casing ${night.casing}`); }
+    for (const k of ["primary", "secondary", "minor"]) assert.ok(luminance(night[k]) < 0.15, `${k} ${night[k]}`);
     const dusk = moodPalette(lightOf(4), dark), [r, g, b] = parseColour(dusk.background), [r0, g0, b0] = parseColour(base.background);
     assert.ok(r - b > r0 - b0, "dusk is warmer than day: " + dusk.background);
   }
@@ -90,4 +93,14 @@ test("chipOf: «8° · lett regn», and the long form for screen readers", () =>
   assert.match(c.long, /^Vær ved deg: 8° · lett regn/);
   assert.equal(chipOf(null), null);
   assert.equal(mix("#000000", "#ffffff", 0.5), "#808080");
+});
+test("roads stay calm and neutral (no orange or red under the trails) at every light step, weather and UI theme", () => {
+  const chroma = c => { const [r, g, b] = parseColour(c); return Math.max(r, g, b) - Math.min(r, g, b); };
+  for (const dark of [false, true]) for (const s of weathers) for (const e of elevations) {
+    const c = moodPalette(lightOf(e, s), dark);
+    for (const k of ["motorway", "primary", "secondary", "minor"]) assert.ok(chroma(c[k]) <= 45, `${dark ? "dark" : "light"} ${e}°: ${k} ${c[k]}`);
+    assert.ok(chroma(c.casing) <= 45, `casing ${c.casing}`);
+  }
+  // by day a light road: cream or white, the main roads only faintly warmer
+  for (const k of ["motorway", "primary", "secondary", "minor"]) assert.ok(luminance(PALETTE.light[k]) > 0.8 && chroma(PALETTE.light[k]) <= 40, k);
 });
