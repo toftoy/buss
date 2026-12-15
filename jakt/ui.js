@@ -423,10 +423,11 @@ function showRide() {
             <div class="muted">${rail ? "Poengene begynner å telle når turen er bekreftet." : "Poengene telles fra du gikk på, og blir dine når turen er bekreftet."}</div></div>`
           : `<div class="hud-stats" id="hudStats" aria-live="off"></div><div class="hud-next" id="hudNext" aria-live="off"></div>`}
       </div>
-      <div class="row"><button class="btn" id="zenBtn" type="button">Zen-modus</button><button class="btn" id="off" type="button">Gå av</button></div>
+      <div class="row"><button class="btn" id="zenBtn" type="button">Zen-modus</button>${rail ? "" : `<button class="btn" id="shareRide" type="button">Del turen</button>`}<button class="btn" id="off" type="button">Gå av</button></div>
       ${zenNote ? `<div><b>Mens du var i zen:</b> ${esc(zenNote)}</div>` : ""}
       <p class="muted">Hold siden åpen med skjermen på under turen.</p>`;
     $("zenBtn").onclick = enterZen;
+    if ($("shareRide")) $("shareRide").onclick = shareRide;
     $("off").onclick = () => { if (ride) finish(endRide(ride, Date.now(), "manual")); };
   }
   if (pending) {
@@ -445,6 +446,21 @@ function showRide() {
     const next = l.progress?.next;
     $("hudNext").innerHTML = next ? `Neste stopp: <b>${esc(next.name)}</b>` : patterns.length ? "" : `<span class="muted">Henter ruten …</span>`;
   }
+}
+
+// «Del turen»: the same link as «Del denne bussen» on the bus map, where the receiver follows the bus.
+// Only the bus's id and area go in it, never the player's position.
+async function shareRide() {
+  if (!ride || ride.kind === "rail" || !ride.vehicleId) return;
+  const url = new URL(`index.html?bussid=${encodeURIComponent(ride.vehicleId)}&region=${codespace()}`, location.href).href;
+  const text = `Jeg er på buss ${ride.line}${ride.dest ? " mot " + ride.dest : ""}. Følg bussen her:`;
+  if (navigator.share) {
+    try { await navigator.share({ title: `Buss ${ride.line}`, text, url }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const b = $("shareRide");
+  try { await navigator.clipboard.writeText(url); if (b) b.textContent = "Lenken er kopiert"; }
+  catch { prompt("Kopier lenken:", url); }
 }
 
 // ---------- Live score, toasts and the ride on the map ----------

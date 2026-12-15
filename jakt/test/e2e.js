@@ -104,6 +104,21 @@ t("page: check in, confirm, collect, zen bonus, end", async ({ page, context, ur
   assert.ok(st.cards["landmark:osm:node:9"], "landmark passed within 300 m");
 });
 
+t("page: «Del turen» on a bus ride shares the bus map link for the ride's bus", async ({ page, context, url }) => {
+  const lat = 60.3905;
+  await setupPage({ page, context, url }, { busLat: () => lat });
+  await context.setGeolocation({ latitude: lat, longitude: 5.3301 });
+  await page.goto(url + "jakt.html");
+  await page.evaluate(() => { window.__shared = []; navigator.share = d => { window.__shared.push(d); return Promise.resolve(); }; });
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("27 mot Stopp 4").click();
+  await page.getByRole("button", { name: "Del turen" }).click();
+  const shared = await page.evaluate(() => window.__shared);
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].url, url + "index.html?bussid=B1&region=SKY");
+  assert.equal(shared[0].text, "Jeg er på buss 27 mot Stopp 4. Følg bussen her:");
+});
+
 t("page: walking away ends an unconfirmed ride without points", async ({ page, context, url }) => {
   const lat = 60.3905; let busLat = lat;   // the bus drives on (a standing bus never gives misses)
   await setupPage({ page, context, url }, { busLat: () => busLat });
