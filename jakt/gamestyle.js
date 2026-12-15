@@ -13,9 +13,10 @@ export const PALETTE = {
 // 3D buildings at this share of their real height: the game map is a board, not a city model
 export const BUILDING_HEIGHT = 0.5;
 
-// [{ id, kind: "paint" | "layout", prop, value }] for the style's layers
-export function restyleOps(layers, dark = false) {
-  const c = dark ? PALETTE.dark : PALETTE.light, ops = [];
+// [{ id, kind: "paint" | "layout", prop, value }] for the style's layers; palette: a mood of the
+// palette (ambience.js, by time of day and weather) instead of the plain light or dark one
+export function restyleOps(layers, dark = false, palette = null) {
+  const c = palette || (dark ? PALETTE.dark : PALETTE.light), ops = [];
   const paint = (id, prop, value) => ops.push({ id, kind: "paint", prop, value });
   for (const l of layers || []) {
     const id = l.id || "", sl = l["source-layer"] || "", t = l.type, both = `${id} ${sl}`;

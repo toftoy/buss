@@ -104,7 +104,7 @@ function hazeOf(light, base, c, dark) {
 }
 // The fog's cloud texture varies the haze's alpha between hazeLow and 1 of its value: the gaps in the
 // cloud close up in fog and rain (thicker fog without a denser peak over the labels)
-export const hazeLowOf = light => light.fog ? 0.95 : light.wet ? 0.88 : 0.78;
+export const hazeLowOf = light => light.fog ? 0.96 : light.wet ? 0.9 : 0.82;
 
 // How strongly the bus's lights and beam show (0.2 by day, 1 at night; also up in rain and fog),
 // how bright the other buses' trails glow, and how dense rain or snow is drawn (0: dry)
