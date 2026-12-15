@@ -53,10 +53,10 @@ export function prunePins(m) {
   return Object.fromEntries(days.map(d => [d, m[d]]));
 }
 
-// Places where Bussjakt cannot work (no bus positions in Entur), checked before nearestRegion
+// Places without bus positions in Entur (rail check-in only, see rail.js), checked before nearestRegion
 export const UNSUPPORTED = [
   { id: "RUT", name: "Ruter (Oslo)", centre: [59.9111, 10.7528], radiusM: 25000,
-    note: "Ruter (Oslo) deler ikke bussposisjoner med Entur, så Bussjakt virker ikke her ennå." }
+    note: "Ruter (Oslo) deler ikke bussposisjoner med Entur, så her kan du bare sjekke inn på trikk og T-bane." }
 ];
 export function unsupportedAt(p) {
   if (!p) return null;

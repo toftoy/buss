@@ -1,7 +1,7 @@
 // The plain map (Leaflet + OpenStreetMap tiles): the fallback when MapLibre or WebGL is missing.
 // Same interface as map-gl.js; no fog of war or coins here (stretches, treasures and the ride as before).
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-export const busHtml = (b, o) => `<div class="rbus" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">${b.bearing != null ? `<div class="arrow"></div>` : ""}<div class="b">${esc(o.line)}</div>${o.withMe ? `<span class="you" title="Du"></span>` : ""}</div>`;
+export const busHtml = (b, o) => `<div class="rbus${o.rail ? " rail" : ""}" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">${b.bearing != null ? `<div class="arrow"></div>` : ""}<div class="b">${esc(o.line)}</div>${o.withMe ? `<span class="you" title="Du"></span>` : ""}</div>`;
 
 export function createLeafletMap(el, { centre, zoom }) {
   const L = window.L;

@@ -97,6 +97,9 @@ html.zen, html.zen body { background: #000; }
 .rbus { position: relative; width: 46px; height: 46px; }
 .rbus .b { position: absolute; inset: 5px; border-radius: 50%; background: var(--c); color: var(--ct, #fff); display: grid; place-items: center;
   font: 700 17px/1 var(--display); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.rbus.rail .b { border-radius: 11px; }   /* Bybanen, trikk, T-bane: a rounded square, not the bus's circle */
+.linebadge.rail { border-radius: 14px; }
+.sheet .dep { border-left: 6px solid var(--c); }
 .rbus .arrow { position: absolute; inset: 0; transform: rotate(var(--r)); }
 .rbus .arrow::before { content: ""; position: absolute; left: 50%; top: -5px; transform: translateX(-50%); border: 8px solid transparent; border-bottom: 10px solid var(--c); border-top: 0; }
 .rbus .you { position: absolute; right: -2px; bottom: -2px; width: 18px; height: 18px; border-radius: 50%; background: #2563eb; border: 3px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }

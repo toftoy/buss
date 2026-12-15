@@ -1,10 +1,11 @@
 // Screens and wiring for Bussjakt.
-import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, backoffMs, RETRY_MAX } from "./data.js";
+import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, fetchRailDepartures, fetchRailTunnels, backoffMs, RETRY_MAX } from "./data.js";
 import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize, fitPattern } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
-import { tunnelList, nearTunnel } from "./tunnels.js";
+import { tunnelList, nearTunnel, railTunnelList } from "./tunnels.js";
+import { RAIL, railName, railColour, groupDepartures, departureText, pickPattern, startRailRide, stepRailRide, railConfirmProgress } from "./rail.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
 import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
 import { glAvailable, createGlMap } from "./map-gl.js";
@@ -113,7 +114,7 @@ const centreOnMe = () => mv.setView(me, Math.max(mv.getZoom(), 16));
 const showMe = () => mv.setMe(me && !onBus() ? me : null);
 $("locate").onclick = () => { stopFollowing(); if (me) centreOnMe(); else wantCentre = true; };   // during a ride: look at me, not the bus
 $("follow").onclick = () => { following = true; followBtn(); if (lastBus) mv.setView(lastBus, Math.max(mv.getZoom(), 15)); };
-const followBtn = () => { $("follow").hidden = !ride || following; };
+const followBtn = () => { $("follow").hidden = !ride || following; $("follow").textContent = ride?.kind === "rail" ? "Følg turen" : "Følg bussen"; };
 
 // ---------- Location ----------
 // iOS WebKit can stop delivering fixes (after the page was hidden, or after a timeout error) without
@@ -299,10 +300,10 @@ async function loadViewPools(v) {
 const panel = $("panel");
 function showStart(note = "") {
   const b = blocked();   // Oslo: no check-in, but the area can still be chosen by hand
-  panel.innerHTML = `${note ? `<p class="muted">${esc(note)}</p>` : ""}${b ? `<p class="status warn" id="unsupported">${esc(b.note)}</p>`
-    : `<button class="big" id="checkin" type="button">Jeg er på bussen</button>`}
+  panel.innerHTML = `${note ? `<p class="muted">${esc(note)}</p>` : ""}${b ? `<p class="status warn" id="unsupported">${esc(b.note)}</p>` : ""}
+    <button class="big" id="checkin" type="button">${esc(checkInLabel())}</button>
     <label class="muted regionpick">Område <select id="region"></select></label>`;
-  if (!b) $("checkin").onclick = checkIn;
+  $("checkin").onclick = checkIn;
   refreshRegionPicker();
   $("region").onchange = e => {
     const was = blocked();
@@ -318,23 +319,46 @@ function refreshRegionPicker() {
   sel.innerHTML = `<option value="auto">${esc(auto)}</option>` + REGIONS.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
   sel.value = regionChoice;
 }
+// Rail without real-time positions (Bybanen, trikk, T-bane): departures from the stops within 150 m,
+// fetched only on the check-in tap and at most once a minute (a second tap reuses them)
+let railFetch = null;   // { at, list }
+async function railDepartures() {
+  const now = Date.now();
+  if (railFetch && now - railFetch.at < RAIL.FETCH_MS) return railFetch.list;
+  railFetch = { at: now, list: [] };
+  try { railFetch.list = await fetchRailDepartures(me, { now, maxM: RAIL.STOP_M, pastMs: RAIL.PAST_MS }); } catch {}
+  return railFetch.list;
+}
+const checkInLabel = () => blocked() ? "Jeg er på trikken eller T-banen" : "Jeg er på bussen";
 async function checkIn() {
-  if (blocked()) { showStart(); return; }
+  const b = blocked();   // Oslo: no bus positions, rail only
   if (!me) { showStart("Spillet trenger posisjonen din for å se hvilken buss du er på. Tillat posisjon for siden og prøv igjen."); return; }
-  try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = []; }
-  const list = candidates(me, vehicles, myHeading, Date.now());
-  if (!list.length) { showStart("Fant ingen buss innen 80 m. Gå nærmere eller vent til bussen kjører."); return; }
-  panel.innerHTML = `<div class="status">Hvilken buss er du på?</div><ul class="sheet">${list.map((c, i) =>
-    `<li><button class="btn" data-i="${i}" type="button">${esc(c.vehicle.line)} mot ${esc(c.vehicle.dest)} · ${Math.round(c.distance)} m</button></li>`).join("")}</ul>
+  const [vs, deps] = await Promise.all([b ? [] : fetchVehicles(codespace()).catch(() => []), railDepartures()]);
+  vehicles = vs;
+  const list = b ? [] : candidates(me, vehicles, myHeading, Date.now());
+  // a rail line that does send positions (AtB's tram) is checked in on as a bus, above
+  const withPos = new Set(vehicles.map(v => v.lineRef).filter(Boolean)), now = Date.now();
+  const rail = groupDepartures(deps.filter(d => !withPos.has(d.lineRef)), now);
+  if (!list.length && !rail.length) {
+    showStart(b ? "Fant ingen trikke- eller T-banestopp innen 150 m. Prøv igjen ved et stopp." : "Fant ingen buss innen 80 m. Gå nærmere eller vent til bussen kjører."); return;
+  }
+  const title = !rail.length ? "Hvilken buss er du på?" : !list.length ? "Hvilken avgang er du på?" : "Hvilken buss eller bane er du på?";
+  panel.innerHTML = `<div class="status">${title}</div><ul class="sheet">${list.map((c, i) =>
+    `<li><button class="btn" data-i="${i}" type="button">${esc(c.vehicle.line)} mot ${esc(c.vehicle.dest)} · ${Math.round(c.distance)} m</button></li>`).join("")}${rail.map((d, i) =>
+    `<li><button class="btn dep" data-r="${i}" type="button" style="--c:${esc(railColourOf(d))}">${esc(departureText(d, now))}</button></li>`).join("")}</ul>
+    ${rail.length ? `<p class="muted">Banen har ingen sanntidsposisjon: turen bekreftes av at posisjonen din følger linja.</p>` : ""}
     <button class="btn" id="cancel" type="button">Avbryt</button>`;
-  panel.querySelectorAll("[data-i]").forEach(b => b.onclick = () => begin(list[Number(b.dataset.i)].vehicle));
+  panel.querySelectorAll("[data-i]").forEach(el => el.onclick = () => { const v = list[Number(el.dataset.i)].vehicle; begin(startRide(v, Date.now()), v); });
+  panel.querySelectorAll("[data-r]").forEach(el => el.onclick = () => { if (me) begin(startRailRide(rail[Number(el.dataset.r)], Date.now()), null, me); });
   $("cancel").onclick = () => showStart();
 }
-async function begin(vehicle) {
-  ride = startRide(vehicle, Date.now()); hiddenGap = false; patterns = [];
-  live = null; seenToasts = new Set(); rarityTries = 0; lastBus = vehicle; following = true;
-  mv.setView(vehicle, Math.max(mv.getZoom(), 16));
+// `bus`: the ride's bus (null on rail: the marker comes with the first fix on the route); `at`: where to look
+async function begin(newRide, bus, at = bus) {
+  ride = newRide; hiddenGap = false; patterns = [];
+  live = null; seenToasts = new Set(); rarityTries = 0; lastBus = bus; following = true;
+  mv.setView(at, Math.max(mv.getZoom(), 16));
   await store.setActive(ride);
+  if (ride.kind === "rail") loadRailTunnels(at);
   const id = ride.id, p = await patternsFor(ride);
   if (ride?.id !== id) return;   // ended while loading
   patterns = p; ensureRarity();
@@ -342,6 +366,11 @@ async function begin(vehicle) {
   drawRide(); showRide();
 }
 const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: ["På bussen ✓", "ok"], uncertain: ["Mister bussen litt av syne …", "warn"], paused: ["Venter på sanntid …", "warn"], gps: ["Venter på GPS-posisjonen din …", "warn"] };
+// A rail ride: «Bybanen», «trikken», «T-banen»
+const railThe = r => ({ Bybanen: "Bybanen", Trikk: "trikken", "T-bane": "T-banen" })[railName(r)];
+const RAIL_STATUS = r => ({ pending: [`Bekrefter at du er på ${railThe(r)} …`, ""], confirmed: [`På ${railThe(r)} ✓`, "ok"], uncertain: ["Du er litt utenfor linja …", "warn"], paused: ["Henter ruten …", "warn"], gps: STATUS.gps });
+const statusOf = (r, k) => (r?.kind === "rail" ? RAIL_STATUS(r) : STATUS)[k];
+const railColourOf = d => railColour(d) || cssVar("--accent") || "#1f7a4d";
 function onBus() { return ride?.state === "confirmed"; }
 // Line colour from Entur when the area has one (most don't), else the accent
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -349,7 +378,7 @@ const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(
 let colourCache = { key: null, value: null };
 const lineColour = () => {
   const key = `${ride?.id}|${patterns.map(p => p.id).join()}`;
-  if (colourCache.key !== key) colourCache = { key, value: patterns.find(p => p.colour)?.colour || cssVar("--accent") || "#1f7a4d" };
+  if (colourCache.key !== key) colourCache = { key, value: patterns.find(p => p.colour)?.colour || ride?.colour || cssVar("--accent") || "#1f7a4d" };
   return colourCache.value;
 };
 matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { colourCache.key = null; if (ride) { drawRide(); showRide(); } });
@@ -364,14 +393,14 @@ function showRide() {
   const pending = ride.state !== "confirmed", shape = [ride.id, ride.state, warn, zenNote, lineColour()].join("|");
   if (panel.dataset.shape !== shape || !$("hud")) {
     panel.dataset.shape = shape;
-    const [text, cls] = STATUS[ride.state] || STATUS.pending;
+    const rail = ride.kind === "rail", [text, cls] = statusOf(ride, ride.state) || statusOf(ride, "pending");
     panel.innerHTML = `<div class="hud${pending ? " pending" : ""}" id="hud" style="--c:${lineColour()};--ct:${textOn(lineColour())}">
         <div class="hud-top">
-          <span class="linebadge" aria-hidden="true">${esc(ride.line)}</span>
-          <div class="hud-what"><div class="status hud-state ${cls}">${esc(text)}</div><div class="hud-dest">Linje ${esc(ride.line)} mot ${esc(ride.dest)}</div></div>
+          <span class="linebadge${rail ? " rail" : ""}" aria-hidden="true">${esc(ride.line)}</span>
+          <div class="hud-what"><div class="status hud-state ${cls}">${esc(text)}</div><div class="hud-dest">${rail ? esc(railName(ride)) : "Linje"} ${esc(ride.line)} mot ${esc(ride.dest)}</div></div>
           ${pending ? "" : `<div class="hud-score" aria-live="off"><span class="min" id="liveMin" hidden>minst</span><b id="livePoints">+0</b><span>poeng så langt</span></div>`}
         </div>
-        ${warn ? `<div class="status warn">${esc(STATUS[warn][0])}</div>` : ""}
+        ${warn ? `<div class="status warn">${esc(statusOf(ride, warn)[0])}</div>` : ""}
         ${pending ? `<div class="confirm" aria-live="off"><div class="meter" id="confirmMeter" role="progressbar" aria-label="Bekreftet" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="confirmBar"></i></div><div class="muted" id="confirmText"></div>
             <div class="muted">Poengene begynner å telle når turen er bekreftet.</div></div>`
           : `<div class="hud-stats" id="hudStats" aria-live="off"></div><div class="hud-next" id="hudNext" aria-live="off"></div>`}
@@ -383,9 +412,9 @@ function showRide() {
     $("off").onclick = () => { if (ride) finish(endRide(ride, Date.now(), "manual")); };
   }
   if (pending) {
-    const c = confirmProgress(ride, RIDE);
+    const rail = ride.kind === "rail", c = rail ? railConfirmProgress(ride) : confirmProgress(ride, RIDE);
     $("confirmBar").style.width = `${Math.round(100 * c.f)}%`; $("confirmMeter").setAttribute("aria-valuenow", Math.round(100 * c.f));
-    $("confirmText").textContent = `Bekrefter … ${c.m}/${c.mOf} m · ${c.s}/${c.sOf} s sammen med bussen`;
+    $("confirmText").textContent = rail ? `Bekrefter … ${c.m}/${c.mOf} m langs linja, raskere enn gange` : `Bekrefter … ${c.m}/${c.mOf} m · ${c.s}/${c.sOf} s sammen med bussen`;
   } else {
     const l = live || { points: 0, stops: 0, cards: 0, treasures: 0, km: 0, zenPoints: 0, progress: null };
     $("livePoints").textContent = `+${l.points}`;
@@ -455,7 +484,7 @@ function drawRide() {
   if (!ride) { mv.clearRide(); showMe(); followBtn(); showLive(); return; }   // the player's own dot comes back after the ride
   if (!zen.hidden) return;   // zen: the screen is black, so no map work; leaving zen redraws
   const c = lineColour();
-  if (lastBus) mv.setBus(lastBus, { line: ride.line, colour: c, text: textOn(c), withMe: onBus() });
+  if (lastBus) mv.setBus(lastBus, { line: ride.line, colour: c, text: textOn(c), withMe: onBus(), rail: ride.kind === "rail" });
   showMe();
   const pr = onBus() ? live?.progress : null;
   mv.setRideLines({ ahead: pr?.ahead, ridden: pr?.ridden, colour: c, casing: cssVar("--panel") || "#fff" });
@@ -543,7 +572,24 @@ let tunnelsFor = null;
 function tunnelsNow() {
   const cs = codespace();
   if (tunnelsFor?.cs !== cs) { let ls = null; try { ls = localStorage; } catch {} tunnelsFor = { cs, list: tunnelList(ls, cs) }; }
-  return tunnelsFor.list;
+  if (ride?.kind !== "rail") return tunnelsFor.list;
+  if (railTunnels.of !== railTunnels.cells.size) railTunnels = { ...railTunnels, of: railTunnels.cells.size, list: railTunnelList([...railTunnels.cells.values()].flat(), cs) };
+  return [...tunnelsFor.list, ...railTunnels.list];
+}
+// Rail tunnels from OpenStreetMap per grid cell the rail ride passes (cached a week; one try per cell and
+// page load, in the background: Overpass is often down, and Bybanen has a hand-made fallback)
+let railTunnels = { cells: new Map(), of: -1, list: [] };
+const railTunnelTried = new Set();
+async function loadRailTunnels(p) {
+  if (!p) return;
+  const c = cellOf(p), k = cellKey(c);
+  if (railTunnelTried.has(k)) return;
+  railTunnelTried.add(k);
+  try {
+    let list = await store.getCache("railtunnels:" + k);
+    if (!list) { list = await fetchRailTunnels(cellBox(c)); await store.setCache("railtunnels:" + k, list, WEEK); }
+    if (list.length) { railTunnels.cells.set(k, list); railTunnels.of = -1; }
+  } catch {}
 }
 const inTunnelArea = (...pts) => pts.some(p => nearTunnel(p, tunnelsNow()));
 function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
@@ -551,15 +597,19 @@ async function pollOnce() {
   if (!ride || ride.state === "ended") return;
   if (!patterns.length) { const id = ride.id, p = await patternsFor(ride); if (ride?.id === id) patterns = p; }   // failed at check-in: try again
   ensureRarity();   // once per ride (in the background); no-op once done
-  try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = null; }
+  // Rail without positions: no vehicle request at all, the phone's own fix is followed along the route
+  const rail = ride.kind === "rail";
+  if (rail) loadRailTunnels(freshMe());
+  else try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = null; }
   if (!ride || ride.state === "ended") return;   // another poll ended the ride while we waited
-  const bus = vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
+  const bus = !rail && vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
-  const gap = hiddenGap && ride.zen, before = ride.samples.length;
-  const r = stepRide(gap ? setZen(ride, false) : ride, { now: Date.now(), me: freshMe(), meNew: lastFixGood && !inTunnelArea(me, bus), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
+  const gap = hiddenGap && ride.zen, before = ride.samples.length, from = gap ? setZen(ride, false) : ride;
+  const r = rail ? stepRailRide(from, { now: Date.now(), me: freshMe(), good: lastFixGood && !inTunnelArea(me), pattern: pickPattern(patterns, from) })
+    : stepRide(from, { now: Date.now(), me: freshMe(), meNew: lastFixGood && !inTunnelArea(me, bus), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
-  if (bus) lastBus = bus;
+  if (rail ? ride.at : bus) lastBus = rail ? ride.at : bus;
   await store.setActive(ride);
   if (!ride) return;   // «Gå av» while saving
   if (ride.state === "ended") return finish(ride);
@@ -592,7 +642,7 @@ async function finish(ended) {
   // the route between the stops (timetable geometry, not GPS) lets the explored area follow the road
   try { geo = addToGeo(await loadGeo(), summary, segmentShapes(summary, fit?.p)); await store.saveExplore(geo); } catch (e) { console.warn("Bussjakt:", e); }
   renderHeader(); drawTreasures(); refreshExplore();
-  const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
+  const reason = { left: "Du gikk av.", terminus: ended.kind === "rail" ? `${railThe(ended).replace(/^./, c => c.toUpperCase())} kom til endeholdeplassen.` : "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
     : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}`
     : e.type === "boarding" ? "Påstigning" : e.type === "distance" ? `Kjørt ${km.format(e.metres / 1000)} km`
@@ -601,7 +651,7 @@ async function finish(ended) {
   panel.dataset.shape = "";
   panel.innerHTML = `<div class="status ok">Turen er ferdig${total ? ` · +${total} poeng` : ""}</div><div class="muted">${esc(reason)}</div>
     <ul class="events">${res.events.map(e => `<li><span>${esc(label(e))}${e.zen ? " · zen" : ""}</span>${e.points ? `<b>+${e.points}</b>` : ""}</li>`).join("")}</ul>
-    <button class="big" id="again" type="button">Jeg er på bussen</button>`;
+    <button class="big" id="again" type="button">${esc(checkInLabel())}</button>`;
   $("again").onclick = checkIn;
 }
 
