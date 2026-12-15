@@ -192,6 +192,7 @@ body.following-mode .bus.minor:not(.followed) { opacity: .3; }
 .stops li.mine { font-weight: 700; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .stops li.now { font-weight: 600; }
 .stops .lt { color: var(--late); font-size: 11px; font-weight: 600; }
+.bw-body, .bw-pick { display: contents; }
 .sharepick { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
 .sharepick label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
 .sharepick select { font: 14px var(--body); padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
@@ -451,6 +452,8 @@ let showAll = !!store.get(rk("bb.all"), !IS_SKY);
 // &stopp= is where the sharer gets off (a stop name, or its order on the trip).
 const sharedId = (new URLSearchParams(location.search).get("bussid") || "").trim() || null;
 const sharedStop = (new URLSearchParams(location.search).get("stopp") || "").trim() || null;
+// &nr= is the stop's order on the trip when the sharer picked it from the list (a loop line passes a stop twice)
+const sharedNr = (/^\d+$/.exec((new URLSearchParams(location.search).get("nr") || "").trim()) || [null])[0];
 // active: the follow card replaces the panel (phones) · following: the map keeps the bus centred
 // found: seen at least once · polled: the feed has answered once · lastSeen: { pos, t } of the last report
 const follow = sharedId ? { active: true, following: true, found: false, polled: false, expanded: false, allStops: false, code: null, lastSeen: null } : null;
@@ -2582,20 +2585,47 @@ function renderBus(now) {
   const win = document.getElementById("buswin");
   const v = vehicles.get(busKey);
   if (!v) {
-    win.innerHTML = `<header><div></div><h2 id="bwTitle">Bussen er ikke lenger i trafikk</h2><button class="x" aria-label="Lukk">×</button></header>`;
+    paintWin(win, `<header><div></div><h2 id="bwTitle">Bussen er ikke lenger i trafikk</h2><button class="x" aria-label="Lukk">×</button></header>`, null);
     win.querySelector(".x").onclick = closeBus; return;
   }
   const code = v.line?.publicCode ?? "?", state = busState(v, now), top = win.scrollTop;
-  win.innerHTML = `
+  paintWin(win, `
     <header>
       <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
       <div style="min-width:0"><h2 id="bwTitle">mot ${esc(v.destinationName || "ukjent")}</h2><div class="state ${state.cls}">${esc(state.text)}</div></div>
       <button class="x" aria-label="Lukk bussvinduet">×</button>
     </header>
-    ${busBody(v, now)}`;
+    ${busBody(v, now)}`, v);
   win.scrollTop = top;
   win.querySelector(".x").onclick = closeBus;
   bindBusActs(win, v);
+}
+// The window is rebuilt on every render (each poll), except the «Hvor går du av?» picker: it lives in
+// its own slot and is only built when it opens, so an open native picker (iOS) or a choice not yet
+// committed survives the 10 s updates. `pickFor`: the bus whose picker may show here (null: none).
+function paintWin(win, html, pickFor) {
+  let body = win.querySelector(":scope > .bw-body"), pick = win.querySelector(":scope > .bw-pick");
+  if (!body || !pick) { win.innerHTML = `<div class="bw-body"></div><div class="bw-pick"></div>`; body = win.firstElementChild; pick = win.lastElementChild; }
+  body.innerHTML = html;
+  const key = pickFor && sharePick.open && sharePick.key === keyOf(pickFor) ? keyOf(pickFor) : "";
+  if (pick.dataset.key === key) return;
+  pick.dataset.key = key;
+  pick.innerHTML = key ? pickerHtml(pickFor) : "";
+  if (!key) return;
+  const sel = pick.querySelector(".pickstop"), v = pickFor;
+  sel.onchange = () => { sharePick.stop = sel.value; };
+  pick.querySelector(".doshare").onclick = () => {
+    const c = stopsForShare(v).find(x => String(x.order) === sel.value) || null;
+    sharePick.open = false; sharePick.stop = sel.value; renderWin(); shareBus(v, c);
+  };
+}
+function pickerHtml(v) {
+  return `<div class="sharepick"><label>Hvor går du av? <select class="pickstop">
+        <option value="">Ikke oppgi stopp</option>
+        ${stopsForShare(v).map(c => `<option value="${esc(c.order)}"${String(c.order) === sharePick.stop ? " selected" : ""}>${esc(c.name)}${callTime(c) ? ` · ca. ${esc(clock(callTime(c)))}` : ""}</option>`).join("")}
+      </select></label>
+      <div class="note" style="margin:0">Den du deler med ser bussen på kartet og når den er ventet fremme ved stoppet.</div>
+      <button class="go doshare" type="button">Del lenken</button></div>`;
 }
 // The full details of a bus (the sections below the header), shared by the bus window and the expanded follow card
 function busBody(v, now) {
@@ -2616,7 +2646,7 @@ function busBody(v, now) {
     return `<li class="${st}"><span>${esc(clock(j.aimedDep))}</span><span class="mini" style="--c:${colorFor(j.code)}">${esc(j.code)}</span>
       <span class="rt" title="${esc(j.origin)} – ${esc(j.dest)}">${esc(j.origin)} → ${esc(j.dest)}</span><span>${esc(tail)}</span></li>`;
   }).join("");
-  const picking = sharePick.open && sharePick.key === key, shareStops = picking ? stopsForShare(v) : [];
+  const picking = sharePick.open && sharePick.key === key;
   return `
     <section><h3>Nå</h3><dl>
       ${row("Forsinkelse", d.text ? `<span class="delay ${d.cls}">${esc(d.text)}</span>` : "")}
@@ -2643,13 +2673,7 @@ function busBody(v, now) {
       ${row("Linje", esc(`${code}${v.line?.lineName ? " " + v.line.lineName : ""}`))}
     </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>
     <div class="acts"><button class="go showmap" type="button">${follow?.active ? "Følg bussen" : "Vis på kartet"}</button>
-    ${v.vehicleId ? `<button class="go share" type="button" aria-expanded="${picking}">Del denne bussen</button>` : ""}</div>
-    ${picking ? `<div class="sharepick"><label>Hvor går du av? <select class="pickstop">
-        <option value="">Ikke oppgi stopp</option>
-        ${shareStops.map(c => `<option value="${esc(c.name)}"${c.name === sharePick.stop ? " selected" : ""}>${esc(c.name)}${callTime(c) ? ` · ca. ${esc(clock(callTime(c)))}` : ""}</option>`).join("")}
-      </select></label>
-      <div class="note" style="margin:0">Den du deler med ser bussen på kartet og når den er ventet fremme ved stoppet.</div>
-      <button class="go doshare" type="button">Del lenken</button></div>` : ""}`;
+    ${v.vehicleId ? `<button class="go share" type="button" aria-expanded="${picking}">Del denne bussen</button>` : ""}</div>`;
 }
 function bindBusActs(win, v) {
   win.querySelector(".showmap").onclick = () => follow?.active ? resumeFollow() : focusVehicle(keyOf(v));
@@ -2660,20 +2684,17 @@ function bindBusActs(win, v) {
     sharePick = { key, open: !(sharePick.open && sharePick.key === key), stop: sharePick.key === key ? sharePick.stop : "" };
     renderWin();
   };
-  const sel = win.querySelector(".pickstop");
-  if (sel) sel.onchange = () => { sharePick.stop = sel.value; };
-  const go = win.querySelector(".doshare");
-  if (go) go.onclick = () => { const stop = sharePick.stop || null; sharePick.open = false; renderWin(); shareBus(v, stop); };
 }
 const renderWin = () => { const now = Date.now(); if (follow?.active) renderFollow(now); else if (busKey) renderBus(now); };
-let sharePick = { key: null, open: false, stop: "" };   // the «Hvor går du av?» picker, kept across re-renders
+let sharePick = { key: null, open: false, stop: "" };   // the «Hvor går du av?» picker; stop = the picked call's order
+// stop: a call of the trip ({ name, order }); the link carries the name, and the order for a stop the trip passes twice
 function shareUrl(v, stop) {
-  return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}${stop ? `&stopp=${encodeURIComponent(stop)}` : ""}`;
+  return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}`
+    + (stop?.name ? `&stopp=${encodeURIComponent(stop.name)}${stop.order != null ? `&nr=${encodeURIComponent(stop.order)}` : ""}` : "");
 }
 async function shareBus(v, stop) {
-  const url = shareUrl(v, stop), code = v.line?.publicCode ?? "";
-  const c = stop ? stopsForShare(v).find(x => x.name === stop) : null, t = c && callTime(c);
-  const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}.${stop ? ` Fremme ved ${stop}${t ? " ca. " + clock(t) : ""}.` : ""} Følg bussen her:`;
+  const url = shareUrl(v, stop), code = v.line?.publicCode ?? "", t = stop && callTime(stop);
+  const text = `Jeg er på buss ${code}${v.destinationName ? " mot " + v.destinationName : ""}.${stop?.name ? ` Fremme ved ${stop.name}${t ? " ca. " + clock(t) : ""}.` : ""} Følg bussen her:`;
   if (navigator.share) {
     try { await navigator.share({ title: `Buss ${code}`, text, url }); return; }
     catch (e) { if (e.name === "AbortError") return; }
@@ -2707,18 +2728,32 @@ function tripProgress(j, v) {
   calls.forEach((c, i) => { if (c.departed || (c.actual != null && calls.slice(i + 1).some(n => n.actual != null))) idx = i + 1; });
   const mc = v?.monitoredCall, mi = mc?.order != null ? calls.findIndex(c => c.order === mc.order) : -1;
   if (mi > idx) idx = mi;
+  // Neither passed stops nor the bus's own next stop: the first stop whose real-time (else timetable)
+  // time is not more than a minute ago
+  if (mi < 0 && !calls.some(c => c.actual != null)) {
+    const now = Date.now(), k = calls.findIndex(c => (c.expected ?? c.aimed ?? Infinity) >= now - 60000);
+    idx = k >= 0 ? k : calls.length - 1;
+  }
   const here = calls[idx];
   const atStop = !!here && ((mi === idx && mc.vehicleAtStop === true) || (here.actual != null && !here.departed));
   return { calls, idx, atStop, done: idx >= calls.length || (idx === calls.length - 1 && here.actual != null) };
 }
 const callTime = c => c.actual ?? c.expected ?? null;   // real-time only: no expected time, no time shown
-// Find the sharer's stop on the trip: by order (a number) or by name (exact, then the start of the name)
-function matchStop(calls, q) {
+// Find the sharer's stop on the trip. The order from the link (&nr=) wins while it still names that
+// stop. Otherwise by name: exact first, else the start of the name, but only when that points at one
+// stop name. A name the trip passes more than once (a loop line) means the next time at or after
+// `from` (the bus's progress), else the last time before it.
+function matchStop(calls, q, nr = null, from = 0) {
   if (!q) return -1;
+  const n = norm(q);
+  if (nr != null) { const i = calls.findIndex(c => String(c.order) === String(nr)); if (i >= 0 && (!n || norm(calls[i].name) === n)) return i; }
   if (/^\d+$/.test(q)) { const i = calls.findIndex(c => String(c.order) === q); if (i >= 0) return i; }
-  const n = norm(q); if (!n) return -1;
-  const i = calls.findIndex(c => norm(c.name) === n);
-  return i >= 0 ? i : calls.findIndex(c => { const m = norm(c.name); return m && (m.startsWith(n) || n.startsWith(m)); });
+  if (!n) return -1;
+  const pick = idxs => idxs.find(i => i >= from) ?? idxs.at(-1) ?? -1;
+  const exact = calls.flatMap((c, i) => norm(c.name) === n ? [i] : []);
+  if (exact.length) return pick(exact);
+  const near = calls.flatMap((c, i) => { const m = norm(c.name); return m && (m.startsWith(n) || n.startsWith(m)) ? [i] : []; });
+  return new Set(near.map(i => norm(calls[i].name))).size === 1 ? pick(near) : -1;
 }
 // The stops still ahead on the bus's trip, for the share picker
 function stopsForShare(v) {
@@ -2762,7 +2797,7 @@ function renderFollow(now) {
     else if (!pr) body = `<div class="note" style="margin:0">${etLoaded && !(follow.code && !etByLine.has(follow.code) && !extraEt.has(follow.code)) ? "Fant ingen sanntidstider for denne turen." : "Henter stopp og tider …"}</div>`;
     else {
       const next = pr.calls[pr.idx], last = pr.calls.at(-1);
-      const mi = matchStop(pr.calls, sharedStop), mine = mi >= 0 ? pr.calls[mi] : null;
+      const mi = matchStop(pr.calls, sharedStop, sharedNr, pr.idx), mine = mi >= 0 ? pr.calls[mi] : null;
       const tcell = c => { const t = callTime(c); return t ? `ca. ${clock(t)}` : ""; };
       let eta = "";
       if (sharedStop && !mine) eta = `<div class="note" style="margin:0">Fant ikke «${esc(sharedStop)}» blant stoppene på denne turen.</div>`;
@@ -2776,7 +2811,7 @@ function renderFollow(now) {
     }
     let stops = "";
     if (follow.expanded && pr && !done) {
-      const rest = pr.calls.slice(pr.idx), mi = matchStop(pr.calls, sharedStop), shown = follow.allStops ? rest : rest.slice(0, 5);
+      const rest = pr.calls.slice(pr.idx), mi = matchStop(pr.calls, sharedStop, sharedNr, pr.idx), shown = follow.allStops ? rest : rest.slice(0, 5);
       stops = `<section><h3>Kommende stopp</h3><ul class="stops">${shown.map((c, k) => {
         const t = callTime(c), late = t && c.aimed ? Math.round((t - c.aimed) / 60000) : 0;
         const cls = pr.idx + k === mi ? "mine" : k === 0 && pr.atStop ? "now" : "";
@@ -2788,7 +2823,7 @@ function renderFollow(now) {
       + `<button class="more toggle" type="button" aria-expanded="${follow.expanded}">${follow.expanded ? "▴ Færre detaljer" : "▾ Stopp og flere detaljer"}</button>`
       + (follow.expanded ? stops + busBody(v, now) : "");
   }
-  win.innerHTML = html;
+  paintWin(win, html, v && follow.expanded ? v : null);
   win.scrollTop = top;
   win.querySelector(".x").onclick = endFollow;
   const tg = win.querySelector(".toggle");
@@ -2864,7 +2899,7 @@ function endFollow() {
   document.body.classList.remove("following-mode");
   const win = document.getElementById("buswin");
   win.classList.remove("followcard", "expanded");
-  win.hidden = true; busKey = null;
+  win.hidden = true; busKey = null; win.textContent = ""; sharePick.open = false;
   setZoomModes(); updateFollowBtn(); setCardH();
   followLayer.clearLayers(); followLayerKey = "";
   map.invalidateSize();

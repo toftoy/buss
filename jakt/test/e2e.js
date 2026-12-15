@@ -588,6 +588,33 @@ t("bus map follow: an unknown stop falls back; a missing, vanished or finished b
   await card.getByText("Bussen er fremme").waitFor();
 }, PHONE);
 
+t("bus map follow: the sharer's stop on a loop line, ambiguous names, and the next stop without actual times", async ({ page, url }) => {
+  await routeFollow(page, { lat: 60.3925 });
+  await page.goto(url + "index.html?bussid=B4&region=SKY");
+  await page.waitForFunction(() => typeof matchStop === "function" && vehicles.size > 0);
+  const r = await page.evaluate(() => {
+    const c = (order, name) => ({ order, name });
+    const loop = [c(1, "Torget"), c(2, "Sandviken"), c(3, "Åsane terminal"), c(4, "Åsane senter"), c(5, "Torget")];
+    const now = Date.now(), min = 60000;
+    const timed = [0, 1, 2, 3].map(i => ({ order: i + 1, name: "S" + i, aimed: now + (i - 2) * 3 * min, expected: now + (i - 2) * 3 * min + 30000, actual: null }));
+    return {
+      loopAhead: matchStop(loop, "Torget", null, 2),      // the bus is past the first Torget: the second one
+      loopStart: matchStop(loop, "Torget", null, 0),
+      loopDone: matchStop(loop.slice(0, 4), "Torget", null, 3),   // only passed: the last time before
+      byNr: matchStop(loop, "Torget", "5", 0),
+      nrWrongName: matchStop(loop, "Sandviken", "5", 0),   // the order no longer names that stop: by name
+      ambiguous: matchStop(loop, "Åsane", null, 0),
+      unique: matchStop(loop, "Sandv", null, 0),
+      next: tripProgress({ calls: timed }, {}).idx,          // no actual times, no monitored call
+      allPast: tripProgress({ calls: timed.map(x => ({ ...x, aimed: now - 9 * min, expected: now - 9 * min })) }, {}).idx
+    };
+  });
+  assert.deepEqual(r, { loopAhead: 4, loopStart: 0, loopDone: 0, byNr: 4, nrWrongName: 1, ambiguous: -1, unique: 1, next: 2, allPast: 3 });
+  // a link with &nr= picks that call
+  await page.goto(url + "index.html?bussid=B4&region=SKY&stopp=Stopp%204&nr=5");
+  await page.locator("#buswin.followcard").getByText(/^Fremme ved Stopp 4 ca\. \d\d:\d\d/).waitFor();
+}, PHONE);
+
 t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries &stopp=", async ({ page, url }) => {
   await routeFollow(page, { lat: 60.3925 });
   await page.goto(url + "index.html");
@@ -599,13 +626,19 @@ t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries 
   await win.getByText("1 pågår", { exact: false }).waitFor();
   await win.getByRole("button", { name: "Del denne bussen" }).click();
   const sel = win.getByLabel("Hvor går du av?");
-  assert.deepEqual(await sel.locator("option").evaluateAll(o => o.map(x => x.value)), ["", "Stopp 2", "Stopp 3", "Stopp 4"]);
-  await sel.selectOption("Stopp 3");
-  await page.evaluate(() => poll());   // a re-render keeps the choice
+  assert.deepEqual(await sel.locator("option").evaluateAll(o => o.map(x => [x.value, x.textContent.split(" · ")[0]])),
+    [["", "Ikke oppgi stopp"], ["3", "Stopp 2"], ["4", "Stopp 3"], ["5", "Stopp 4"]]);
+  await sel.selectOption("4");   // Stopp 3 (order 4)
+  // the 10 s re-render leaves the picker alone: the same element, still focused (an open iOS picker stays open)
+  await page.evaluate(() => { const s = document.querySelector(".pickstop"); s.focus(); window.__sel = s; });
+  await page.evaluate(() => Promise.all([poll(), loadTimetables()]));
+  await page.evaluate(() => render());
+  assert.deepEqual(await page.evaluate(() => [window.__sel.isConnected, document.activeElement === window.__sel, window.__sel.value]), [true, true, "4"]);
   await win.getByRole("button", { name: "Del lenken" }).click();
+  await win.locator(".sharepick").waitFor({ state: "detached" });
   const shared = await page.evaluate(() => window.__shared);
   assert.equal(shared.length, 1);
-  assert.match(shared[0].url, /\?bussid=B4&region=SKY&stopp=Stopp%203$/);
+  assert.match(shared[0].url, /\?bussid=B4&region=SKY&stopp=Stopp%203&nr=4$/);
   assert.match(shared[0].text, /^Jeg er på buss 4 mot Stopp 4\. Fremme ved Stopp 3 ca\. \d\d:\d\d\. Følg bussen her:$/);
 });
 
