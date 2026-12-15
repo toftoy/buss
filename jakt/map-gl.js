@@ -65,7 +65,7 @@ function cloudNoise(n) {
 // The ride's bus, seen from above: a body in the line colour with headlights, a soft beam ahead and
 // red tail lights, turned to its bearing; the round line badge stays upright on top. The beam's
 // strength is the map's --beam (time of day, weather): CSS only, nothing per frame.
-export const litBusHtml = (b, o) => `<div class="rbus lit" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">`
+export const litBusHtml = (b, o) => `<div class="rbus lit${o.rail ? " rail" : ""}" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">`
   + (b.bearing != null ? `<div class="arrow"><i class="beam"></i><i class="body"><i class="hl"></i><i class="hl r"></i><i class="tl"></i><i class="tl r"></i></i></div>` : "")
   + `<div class="b">${esc(o.line)}</div>${o.withMe ? `<span class="you" title="Du"></span>` : ""}</div>`;
 
