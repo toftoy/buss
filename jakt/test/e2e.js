@@ -123,7 +123,7 @@ t("page: no bus nearby shows the hint", async ({ page, context, url }) => {
   await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
   await page.goto(url + "jakt.html");
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
-  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  await page.getByText("Fant ingen buss innen 80 m").waitFor();
 });
 
 t("page: collection shows cards, treasures, stretches and badges after a ride", async ({ page, context, url }) => {
@@ -242,7 +242,7 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
   await page.goto(url + "jakt.html");
   await page.locator("#region option", { hasText: "Automatisk (AtB" }).waitFor({ state: "attached" });
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
-  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  await page.getByText("Fant ingen buss innen 80 m").waitFor();
   assert.equal(vq.length, 1);
   assert.match(vq[0], /codespaceId: "ATB"/);
   await expectSoon(() => bq.length === 1);
@@ -253,7 +253,7 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
   await page.selectOption("#region", "SKY");
   await page.reload();
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
-  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  await page.getByText("Fant ingen buss innen 80 m").waitFor();
   assert.match(vq.at(-1), /codespaceId: "SKY"/);
   assert.equal(await page.inputValue("#region"), "SKY");
 });
@@ -355,8 +355,11 @@ t("rail: check in on a Bybanen departure, ride with GPS only, confirm, score and
   await step(2);
   await page.getByRole("button", { name: "Gå av" }).click();
   await page.getByText("Turen er ferdig").waitFor();
+  assert.equal(await page.evaluate(() => window.__jakt.store.getActive()), null, "the active record is cleared after a rail ride");
   assert.equal(vq.length, 1, "one vehicle request (the check-in list), none during the rail ride");
   assert.equal(nq.length, 1, "departures fetched once");
+  // the position sent is rounded to 4 decimals, the radius widened by 20 m for it
+  assert.deepEqual([nq[0].lat, nq[0].lon, nq[0].max], [60.3905, 5.3301, 170]);
   assert.equal(lq.length, 1, "the route is fetched once");
   const [stored] = await page.evaluate(() => window.__jakt.store.listRides());
   assert.ok(!("path" in stored), "the GPS track is never stored");
@@ -829,7 +832,7 @@ t("game map: when its style does not load, the plain map takes over and the game
   await page.evaluate(() => window.__jakt.ambience());
   assert.equal(await page.locator("#wxchip").isHidden(), true, "no weather chip on the plain map");
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
-  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  await page.getByText("Fant ingen buss innen 80 m").waitFor();
 }, {}, { needsGl: true });
 
 // --- The game map's mood: night by the clock, the weather chip, other buses as trails, rain ---

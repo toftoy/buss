@@ -5,7 +5,8 @@ import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, ba
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
 import { openStore } from "./store.js";
 import { tunnelList, nearTunnel, railTunnelList } from "./tunnels.js";
-import { RAIL, railName, railColour, groupDepartures, departureText, pickPattern, startRailRide, stepRailRide, railConfirmProgress } from "./rail.js";
+import { RAIL, railName, railColour, groupDepartures, departureText, pickPattern, startRailRide, stepRailRide, railConfirmProgress, departureCache } from "./rail.js";
+import { dist } from "./geo.js";
 import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, cellBox, cellFromKey, pinCell, nearPin, prunePins, unsupportedAt } from "./region.js";
 import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
 import { glAvailable, createGlMap } from "./map-gl.js";
@@ -128,7 +129,7 @@ let lastFixAt = 0, watchId = null, gpsDenied = false;
 // Only an accurate fix (≤ 100 m) away from tunnels can count as leaving the bus: in a tunnel the phone has
 // no fix or only a coarse cell-tower guess, and the bus's reported position runs ahead or freezes.
 const GOOD_FIX_M = 100;
-let lastFixGood = false;
+let lastFixGood = false, lastFixAcc = 0;
 const freshMe = () => me && Date.now() - lastFixAt <= GPS_STALE_MS ? me : null;
 function markStale() {
   const stale = !!me && Date.now() - lastFixAt > GPS_STALE_MS;
@@ -151,7 +152,7 @@ setInterval(() => {
 }, 10000);
 function onFix(p) {
   lastFixAt = Date.now();
-  lastFixGood = !(p.coords.accuracy > GOOD_FIX_M);
+  lastFixGood = !(p.coords.accuracy > GOOD_FIX_M); lastFixAcc = Number(p.coords.accuracy) || 0;
   const next = { lat: p.coords.latitude, lon: p.coords.longitude };
   if (typeof p.coords.heading === "number" && !isNaN(p.coords.heading)) myHeading = p.coords.heading;
   me = next; showMe();
@@ -325,27 +326,24 @@ function refreshRegionPicker() {
   sel.value = regionChoice;
 }
 // Rail without real-time positions (Bybanen, trikk, T-bane): departures from the stops within 150 m,
-// fetched only on the check-in tap and at most once a minute (a second tap reuses them)
-let railFetch = null;   // { at, list }
-async function railDepartures() {
-  const now = Date.now();
-  if (railFetch && now - railFetch.at < RAIL.FETCH_MS) return railFetch.list;
-  railFetch = { at: now, list: [] };
-  try { railFetch.list = await fetchRailDepartures(me, { now, maxM: RAIL.STOP_M, pastMs: RAIL.PAST_MS }); } catch {}
-  return railFetch.list;
-}
-const checkInLabel = () => blocked() ? "Jeg er på trikken eller T-banen" : "Jeg er på bussen";
+// fetched only on the check-in tap and at most once a minute (see departureCache). The position sent is
+// rounded to 4 decimals (~10 m), with 20 m more search radius for it.
+const r4 = x => Math.round(x * 1e4) / 1e4;
+const railDepartures = departureCache(p => fetchRailDepartures({ lat: r4(p.lat), lon: r4(p.lon) }, { now: Date.now(), maxM: RAIL.STOP_M + 20, pastMs: RAIL.PAST_MS }), dist);
+// Areas with rail that sends no positions: Bybanen in Bergen; Oslo (rail only) is `blocked()`
+const railHere = () => region().id === "SKY";
+const checkInLabel = () => blocked() ? "Jeg er på trikken eller T-banen" : railHere() ? "Jeg er på bussen eller Bybanen" : "Jeg er på bussen";
 async function checkIn() {
   const b = blocked();   // Oslo: no bus positions, rail only
   if (!me) { showStart("Spillet trenger posisjonen din for å se hvilken buss du er på. Tillat posisjon for siden og prøv igjen."); return; }
-  const [vs, deps] = await Promise.all([b ? [] : fetchVehicles(codespace()).catch(() => []), railDepartures()]);
+  const [vs, deps] = await Promise.all([b ? [] : fetchVehicles(codespace()).catch(() => []), railDepartures(me, Date.now())]);
   vehicles = vs;
   const list = b ? [] : candidates(me, vehicles, myHeading, Date.now());
   // a rail line that does send positions (AtB's tram) is checked in on as a bus, above
   const withPos = new Set(vehicles.map(v => v.lineRef).filter(Boolean)), now = Date.now();
   const rail = groupDepartures(deps.filter(d => !withPos.has(d.lineRef)), now);
   if (!list.length && !rail.length) {
-    showStart(b ? "Fant ingen trikke- eller T-banestopp innen 150 m. Prøv igjen ved et stopp." : "Fant ingen buss innen 80 m. Gå nærmere eller vent til bussen kjører."); return;
+    showStart(b ? "Fant ingen trikke- eller T-banestopp innen 150 m. Prøv igjen ved et stopp." : `Fant ingen buss innen 80 m${railHere() ? " og ingen Bybanen-avgang innen 150 m" : ""}. Gå nærmere eller vent til bussen kjører.`); return;
   }
   const title = !rail.length ? "Hvilken buss er du på?" : !list.length ? "Hvilken avgang er du på?" : "Hvilken buss eller bane er du på?";
   panel.innerHTML = `<div class="status">${title}</div><ul class="sheet">${list.map((c, i) =>
@@ -373,7 +371,7 @@ async function begin(newRide, bus, at = bus) {
 const STATUS = { pending: ["Bekrefter at du er på bussen …", ""], confirmed: ["På bussen ✓", "ok"], uncertain: ["Mister bussen litt av syne …", "warn"], paused: ["Venter på sanntid …", "warn"], gps: ["Venter på GPS-posisjonen din …", "warn"] };
 // A rail ride: «Bybanen», «trikken», «T-banen»
 const railThe = r => ({ Bybanen: "Bybanen", Trikk: "trikken", "T-bane": "T-banen" })[railName(r)];
-const RAIL_STATUS = r => ({ pending: [`Bekrefter at du er på ${railThe(r)} …`, ""], confirmed: [`På ${railThe(r)} ✓`, "ok"], uncertain: ["Du er litt utenfor linja …", "warn"], paused: ["Henter ruten …", "warn"], gps: STATUS.gps });
+const RAIL_STATUS = r => ({ pending: [`Bekrefter at du er på ${railThe(r)} …`, ""], confirmed: [`På ${railThe(r)} ✓`, "ok"], uncertain: ["Du er litt utenfor linja …", "warn"], wrongway: ["Du ser ut til å kjøre feil vei", "warn"], paused: ["Henter ruten …", "warn"], gps: STATUS.gps });
 const statusOf = (r, k) => (r?.kind === "rail" ? RAIL_STATUS(r) : STATUS)[k];
 const railColourOf = d => railColour(d) || cssVar("--accent") || "#1f7a4d";
 function onBus() { return ride?.state === "confirmed"; }
@@ -394,7 +392,7 @@ const plural = (n, one, many) => pluralOf(n, one, many, x => `<b>${x}</b>`);
 // (aria-live off: the toasts announce what was earned, not every tick of the counter).
 function showRide() {
   if (!ride) return;
-  const warn = !gpsDenied && !freshMe() ? "gps" : lastEvent === "uncertain" || lastEvent === "miss" ? "uncertain" : lastEvent === "paused" ? "paused" : null;
+  const warn = !gpsDenied && !freshMe() ? "gps" : lastEvent === "uncertain" || lastEvent === "miss" ? "uncertain" : lastEvent === "wrongway" ? "wrongway" : lastEvent === "paused" ? "paused" : null;
   const pending = ride.state !== "confirmed", shape = [ride.id, ride.state, warn, zenNote, lineColour()].join("|");
   if (panel.dataset.shape !== shape || !$("hud")) {
     panel.dataset.shape = shape;
@@ -621,20 +619,25 @@ function tunnelsNow() {
   if (railTunnels.of !== railTunnels.cells.size) railTunnels = { ...railTunnels, of: railTunnels.cells.size, list: railTunnelList([...railTunnels.cells.values()].flat(), cs) };
   return [...tunnelsFor.list, ...railTunnels.list];
 }
-// Rail tunnels from OpenStreetMap per grid cell the rail ride passes (cached a week; one try per cell and
-// page load, in the background: Overpass is often down, and Bybanen has a hand-made fallback)
+// Rail tunnels from OpenStreetMap per grid cell the rail ride passes (cached a week), in the background:
+// Overpass is often down, so a failed cell is tried once more 10 min later, and no more this page load;
+// Bybanen's hand-made ones always count too.
 let railTunnels = { cells: new Map(), of: -1, list: [] };
-const railTunnelTried = new Set();
+const railTunnelTries = new Map();   // cell key → { busy, done, tries, next }
+const RAIL_TUNNEL_RETRY_MS = 10 * 60000;
 async function loadRailTunnels(p) {
   if (!p) return;
-  const c = cellOf(p), k = cellKey(c);
-  if (railTunnelTried.has(k)) return;
-  railTunnelTried.add(k);
+  const c = cellOf(p), k = cellKey(c), t = railTunnelTries.get(k) || { busy: false, done: false, tries: 0, next: 0 };
+  railTunnelTries.set(k, t);
+  if (t.busy || t.done || t.tries >= 2 || Date.now() < t.next) return;
+  t.busy = true;
   try {
     let list = await store.getCache("railtunnels:" + k);
-    if (!list) { list = await fetchRailTunnels(cellBox(c)); await store.setCache("railtunnels:" + k, list, WEEK); }
+    if (!list) { t.tries++; list = await fetchRailTunnels(cellBox(c)); await store.setCache("railtunnels:" + k, list, WEEK); }
+    t.done = true;
     if (list.length) { railTunnels.cells.set(k, list); railTunnels.of = -1; }
-  } catch {}
+  } catch { t.next = Date.now() + RAIL_TUNNEL_RETRY_MS; }
+  finally { t.busy = false; }
 }
 const inTunnelArea = (...pts) => pts.some(p => nearTunnel(p, tunnelsNow()));
 function poll() { return inflight ||= pollOnce().finally(() => { inflight = null; }); }
@@ -650,7 +653,7 @@ async function pollOnce() {
   const bus = !rail && vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
   const gap = hiddenGap && ride.zen, before = ride.samples.length, from = gap ? setZen(ride, false) : ride;
-  const r = rail ? stepRailRide(from, { now: Date.now(), me: freshMe(), good: lastFixGood && !inTunnelArea(me), pattern: pickPattern(patterns, from) })
+  const r = rail ? stepRailRide(from, { now: Date.now(), me: freshMe(), fixAt: lastFixAt, acc: lastFixAcc, good: lastFixGood && !inTunnelArea(me), tunnel: inTunnelArea(me), hidden: hiddenGap, pattern: pickPattern(patterns, from) })
     : stepRide(from, { now: Date.now(), me: freshMe(), meNew: lastFixGood && !inTunnelArea(me, bus), bus, atTerminus: bus ? atTerminus(bus, patterns) : false });
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
