@@ -2,7 +2,7 @@
 // palette (gamestyle.js), tilted, with low 3D houses. Unexplored land lies under a grey haze; what the
 // player has ridden is cleared (fog of war, drawn on a canvas over the map, only when the map draws).
 // Stops are coins, today's treasures bouncing chests. Same interface as map-leaflet.js.
-import { restyleOps } from "./gamestyle.js";
+import { restyleOps, COIN_MINZOOM } from "./gamestyle.js";
 import { fogStrokes } from "./explore.js";
 import { moodPalette, parseColour } from "./ambience.js";
 import { createPrecip } from "./precip.js";
@@ -13,7 +13,7 @@ const FOG_MIN_ZOOM = 10;   // Leaflet scale: further out the corridors are a few
 // The fog canvas has one pixel per two CSS pixels: the haze is soft anyway, the browser's upscaling
 // blurs its edge for free, and a phone fills 1/16 of the pixels of a 2x canvas
 const FOG_SCALE = 0.5;
-const COIN_MINZOOM = 14, LANDMARK_MINZOOM = 12;   // MapLibre zoom (one less than Leaflet's for the same scale)
+const LANDMARK_MINZOOM = 12;   // MapLibre zoom (one less than Leaflet's for the same scale)
 const COIN_MAX = 150;          // coin markers at most (the nearest to the centre of the view)
 const BOUNCE_EVERY_MS = 60000; // the chests hop at most once a minute
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -102,7 +102,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   function restyle() {
     pal = moodPalette(light, dark);
     for (const o of restyleOps(map.getStyle().layers, dark, pal)) {
-      try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
+      try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else if (o.kind === "zoom") { const l = map.getLayer(o.id); map.setLayerZoomRange(o.id, l?.minzoom ?? 0, o.max); } else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
     }
     if (map.getLayer("stretches")) map.setPaintProperty("stretches", "line-color", accent());
   }

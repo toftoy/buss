@@ -56,6 +56,8 @@ test("restyle: low 3D buildings, untouched rail/paths/hospital, shops hidden but
   for (const id of ["road_path_pedestrian", "road_major_rail", "landuse_hospital"]) assert.equal(ops.filter(o => o.id === id).length, 0, id);
   assert.deepEqual(ops.filter(o => o.id === "poi_r1"), [{ id: "poi_r1", kind: "layout", prop: "visibility", value: "none" }]);
   assert.equal(get(ops, "poi_transit", "text-color"), PALETTE.light.text);
+  // its stop icons only zoomed out: where the coins show, no icon next to each coin
+  assert.deepEqual(ops.filter(o => o.id === "poi_transit" && o.kind === "zoom").map(o => o.max), [14]);
   assert.deepEqual(restyleOps(undefined), []);
 });
 

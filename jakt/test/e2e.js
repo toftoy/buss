@@ -875,6 +875,30 @@ t("game map mood: night when the clock says night, with the weather chip from me
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(243, 245, 244)");
 }, { viewport: { width: 390, height: 844 } }, { needsGl: true });
 
+t("game map: buses nearby as trails off a bus too — the cell's box only, none when idle", async env => {
+  const { page, context } = env;
+  await setupPage(env, { busLat: () => 60.45, gl: true });
+  let o1 = 60.3905;
+  const bodies = [];
+  await page.route("**/realtime/v2/vehicles/graphql", r => { bodies.push(JSON.parse(r.request().postData()).query); return busFeed(() => [["O1", "3", o1, 5.3285]])(r); });
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.goto(env.url + "jakt.html");
+  await glReady(page);
+  for (let i = 0; i < 3; i++) { o1 += 0.0004; await page.evaluate(() => window.__jakt.nearby()); }
+  assert.equal(bodies.length, 3);
+  // only the grid cell's box is asked for: no position finer than ~20 km leaves the phone
+  assert.ok(bodies.every(q => /boundingBox: \{ minLat: [\d.]+, minLon: [\d.]+, maxLat: [\d.]+, maxLon: [\d.]+ \}/.test(q)), bodies[0]);
+  assert.ok(!bodies.some(q => q.includes("60.3905")), "not the player's position");
+  await settle(page);
+  assert.deepEqual((await page.evaluate(() => window.__jakt.view().trailHeads())).map(h => h.line), ["3"]);
+  // two minutes without a touch: no more requests
+  await page.evaluate(() => { const pn = performance.now.bind(performance); performance.now = () => pn() + 130000; });
+  await page.evaluate(() => window.__jakt.nearby());
+  assert.equal(bodies.length, 3, "idle: no request");
+  await page.locator(".maplibregl-canvas").dispatchEvent("pointerdown");
+  await expectSoon(async () => bodies.length === 4);
+}, { viewport: { width: 390, height: 844 } }, { needsGl: true });
+
 t("game map mood: other buses as trails during a ride (no extra requests), rain over the map, nothing animates in zen or when idle", async env => {
   const { page, context } = env;
   await setupPage(env, { busLat: () => 60.45, gl: true, wx: { details: { precipitation_rate: 3 }, symbol: "rain" } });

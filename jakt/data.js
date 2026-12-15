@@ -34,9 +34,12 @@ export function parseVehicles(json) {
   }));
 }
 // Always one codespace: the whole national feed is far too much data for a phone
-export async function fetchVehicles(codespace = "SKY", fetchImpl = fetch) {
+// `bbox` (optional): only the vehicles in that box, e.g. a grid cell (~20 km: a third of the data in Bergen)
+export async function fetchVehicles(codespace = "SKY", fetchImpl = fetch, bbox = null) {
   if (!/^[A-Z]{3}$/.test(codespace)) throw new Error("ugyldig område " + codespace);
-  const q = `{ vehicles(codespaceId: "${codespace}") { vehicleId destinationName bearing lastUpdated vehicleStatus
+  const box = bbox && [bbox.minLat, bbox.minLon, bbox.maxLat, bbox.maxLon].every(Number.isFinite)
+    ? `, boundingBox: { minLat: ${bbox.minLat}, minLon: ${bbox.minLon}, maxLat: ${bbox.maxLat}, maxLon: ${bbox.maxLon} }` : "";
+  const q = `{ vehicles(codespaceId: "${codespace}"${box}) { vehicleId destinationName bearing lastUpdated vehicleStatus
     serviceJourney { id } line { lineRef publicCode } location { latitude longitude } } }`;
   return parseVehicles(await gql(VEHICLES_URL, q, {}, fetchImpl));
 }

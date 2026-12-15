@@ -2,6 +2,7 @@
 // at load for a game look: saturated greens, bright water, warm roads, light and low 3D buildings,
 // readable labels. Pure: returns the changes, the map applies them (again when light/dark switches).
 
+export const COIN_MINZOOM = 14;   // MapLibre zoom where stop coins appear (map-gl.js)
 export const PALETTE = {
   light: { background: "#f6efd9", forest: "#3faf52", park: "#7fd86d", water: "#38b6f5", ice: "#f4fbff", sand: "#f5dc8c", residential: "#efe5cf",
     building: "#e6d3bb", building3d: "#f4e7d5", motorway: "#ff7847", primary: "#ffa64a", secondary: "#ffd166", minor: "#ffffff", casing: "#d89d68",
@@ -46,6 +47,8 @@ export function restyleOps(layers, dark = false, palette = null) {
         : /secondary|tertiary/.test(id) ? c.secondary : c.minor);
     } else if (t === "symbol") {
       if (sl === "poi" && !/transit|station|ferry|airport/i.test(id)) { ops.push({ id, kind: "layout", prop: "visibility", value: "none" }); continue; }
+      // the base map's own stop icons: only zoomed out, where the game's coins don't show (no icon + coin)
+      if (sl === "poi" && /transit/i.test(id)) ops.push({ id, kind: "zoom", max: COIN_MINZOOM });
       paint(id, "text-color", c.text); paint(id, "text-halo-color", c.halo); paint(id, "text-halo-width", 1.5);
     }
   }

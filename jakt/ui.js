@@ -28,6 +28,8 @@ catch {
 let state = (await store.getState()) || emptyState();
 let ride = await store.getActive();
 let patterns = [];          // patterns of the ride's line
+const NEARBY_MS = 15000, NEARBY_IDLE_MS = 120000, NEARBY_MINZOOM = 12;   // nearby trails (see nearbyTrails)
+let lookedAt = performance.now(), nearbyAt = -Infinity, nearbyBusy = false;
 let me = null, myHeading = null, vehicles = [], lastEvent = null, zenStart = null, wakeLock = null, zenNote = null, inflight = null;
 let hiddenGap = false;      // the page was hidden (app switched, phone locked) since the last recorded sample
 // Live score (in memory only, never stored): the dry run of the final scoring after each poll
@@ -112,7 +114,7 @@ const stopFollowing = () => { if (ride && following) { following = false; follow
 function onMapEvent(type, data) {
   if (type === "drag") { centredOnce = true; stopFollowing(); }
   else if (type === "zoom") stopFollowing();
-  else if (type === "view") { viewBounds = data.bounds; loadViewPools(data); }
+  else if (type === "view") { viewBounds = data.bounds; loadViewPools(data); looked(); }
 }
 const centreOnMe = () => mv.setView(me, Math.max(mv.getZoom(), 16));
 const showMe = () => mv.setMe(me && !onBus() ? me : null);
@@ -545,13 +547,36 @@ function showChip() {
 let trailsDrawn = null;   // what the map has: the map is only handed trails that changed
 function drawTrails() {
   if (!zen.hidden) return;   // zen: no map work; leaving zen draws them
-  const sig = ride ? trailSig(trails) : "";
+  const sig = trailSig(trails);
   if (sig === trailsDrawn) return;
   trailsDrawn = sig;
   mv.setTrails(sig ? trailFeatures(trails, Date.now()) : null);
 }
 setInterval(ambience, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) ambience(); });
+
+// Buses nearby as trails also off a bus (and on a rail ride, which polls no vehicles): the vehicles of the
+// grid cell being looked at (~20 km box: no position more precise than that leaves the phone), every
+// 15 s while the game map shows, zoomed in to the town, and the player has touched it in the last 2 min.
+// Nothing while hidden, in zen, idle, or on a bus ride (that poll feeds the trails already).
+const lookCentre = () => viewBounds ? { lat: (viewBounds.minLat + viewBounds.maxLat) / 2, lon: (viewBounds.minLon + viewBounds.maxLon) / 2 } : me;
+async function nearbyTrails() {
+  if (nearbyBusy || (ride && ride.kind !== "rail") || document.hidden || !zen.hidden || mv.kind !== "gl" || blocked()) return;
+  if (mv.getZoom() < NEARBY_MINZOOM || (!ride && performance.now() - lookedAt > NEARBY_IDLE_MS)) return;
+  const c = lookCentre();
+  if (!c || performance.now() - nearbyAt < NEARBY_MS - 1000) return;
+  nearbyAt = performance.now(); nearbyBusy = true;
+  try {
+    const vs = await fetchVehicles(region().id, fetch, cellBox(cellOf(c)));
+    if (ride && ride.kind !== "rail") return;   // a bus ride started meanwhile: its poll feeds the trails
+    trails = stepTrails(trails, vs, Date.now(), { near: nearTo(ride?.at || me || c, viewBounds) });
+    drawTrails();
+  } catch (e) { console.warn("Bussjakt: nearby", e); } finally { nearbyBusy = false; }
+}
+setInterval(nearbyTrails, NEARBY_MS);
+function looked() { const idle = performance.now() - lookedAt > NEARBY_IDLE_MS; lookedAt = performance.now(); if (idle) nearbyTrails(); }
+document.addEventListener("pointerdown", looked, { passive: true });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { lookedAt = performance.now(); nearbyTrails(); } });
 
 // ---------- Zen mode ----------
 const zen = $("zen");
@@ -669,9 +694,9 @@ async function pollOnce() {
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
   if (rail ? ride.at : bus) lastBus = rail ? ride.at : bus;
-  // the other buses from the same list: no request of their own (a rail ride polls no vehicles: no trails)
-  trails = stepTrails(trails, rail ? [] : vehicles, Date.now(), { skip: ride.vehicleId, near: nearTo(lastBus || me, viewBounds) });
-  drawTrails();
+  // the other buses from the same list: no request of their own (a rail ride polls no vehicles: the
+  // nearby-trails loop feeds them then)
+  if (!rail) { trails = stepTrails(trails, vehicles, Date.now(), { skip: ride.vehicleId, near: nearTo(lastBus || me, viewBounds) }); drawTrails(); }
   await store.setActive(ride);
   if (!ride) return;   // «Gå av» while saving
   if (ride.state === "ended") return finish(ride);
@@ -682,7 +707,7 @@ async function finish(ended) {
   clearTimeout(holdTimer); holdTimer = null;
   zenNote = null; zenStart = null; hiddenGap = false;
   ride = null; live = null; seenToasts = new Set(); lastBus = null; liveCtx = { sig: null, value: {} };
-  trails = new Map(); drawTrails();   // the trails belong to the ride
+  trails = new Map(); drawTrails(); nearbyAt = -Infinity;   // the ride's trails go; the nearby ones start over
   drawRide(); showZen(false); await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
@@ -789,4 +814,4 @@ else if (ride && ride.state !== "ended") {
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
 // Nothing on the map moves while the page is hidden (CSS animations are paused on html.away)
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("away", document.hidden));
-window.__jakt = { poll, ambience, trails: () => trails, wx: () => wx, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, me: () => me, dropGps: () => { me = null; } };   // dropGps, view, me: tests
+window.__jakt = { poll, ambience, nearby: () => { nearbyAt = -Infinity; return nearbyTrails(); }, trails: () => trails, wx: () => wx, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, me: () => me, dropGps: () => { me = null; } };   // dropGps, view, me: tests
