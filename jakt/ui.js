@@ -118,7 +118,7 @@ function onMapEvent(type, data) {
 }
 const centreOnMe = () => mv.setView(me, Math.max(mv.getZoom(), 16));
 // (not in zen: the dot also clears the fog around it, and nothing on the map is drawn behind the zen screen)
-const showMe = () => { if ($("zen").hidden) mv.setMe(me && !onBus() ? me : null); };
+const showMe = () => { if ($("zen").hidden) mv.setMe(me && !onBus() ? { ...me, heading: myHeading } : null); };
 $("locate").onclick = () => { stopFollowing(); if (me) centreOnMe(); else wantCentre = true; };   // during a ride: look at me, not the bus
 $("follow").onclick = () => { following = true; followBtn(); if (lastBus) mv.setView(lastBus, Math.max(mv.getZoom(), 15)); };
 const followBtn = () => { $("follow").hidden = !ride || following; $("follow").textContent = ride?.kind === "rail" ? "Følg turen" : "Følg bussen"; };

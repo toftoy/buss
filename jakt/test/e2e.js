@@ -712,6 +712,8 @@ t("game map: fresh player all fog; rides clear a corridor, coins turn gold, ches
   assert.ok(colourDist(coinPx, hazePx) > 60, `coin ${coinPx} vs haze ${hazePx}`);
   // the player's blue dot, and the locate button brings the map back to it
   assert.equal(await page.locator(".medot").count(), 1);
+  // «you are here»: the halo pulses a few times after a fix (finite, CSS only), never endlessly
+  assert.ok(await page.locator(".medot").evaluate(e => { const a = getComputedStyle(e); return a.animationName === "none" || a.animationIterationCount !== "infinite"; }));
   await page.getByRole("button", { name: "Vis min posisjon" }).click(); await settle(page);
   const [mx, my] = await centreOf(page.locator(".medot")), box = await page.locator("#map").boundingBox();
   assert.ok(Math.abs(mx - (box.x + box.width / 2)) < 3 && Math.abs(my - (box.y + box.height / 2)) < 3, `dot at ${mx},${my}`);

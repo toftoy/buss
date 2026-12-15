@@ -361,7 +361,9 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   // ---------- Markers (HTML, a handful: the player, the bus, the ride's stops, today's chests) ----------
   const marker = (html, cls = "", opts = { anchor: "center" }) => { const e = document.createElement("div"); e.className = cls; e.innerHTML = html; return new ml.Marker({ element: e, ...opts }); };
   const meMarker = marker("", "medot");
-  let meShown = false;
+  let meShown = false, meHeading = null, mePulseAt = -Infinity;
+  const meTurn = () => { const e = meMarker.getElement(); e.classList.toggle("hd", meHeading != null); if (meHeading != null) e.style.setProperty("--hd", `${meHeading - map.getBearing()}deg`); };
+  map.on("rotate", meTurn);
   let busMarker = null, busKey = null, busBearing = null;
   const busTurn = () => { const r = busMarker?.getElement().querySelector(".rbus"); if (r && busBearing != null) r.style.setProperty("--r", `${busBearing - map.getBearing()}deg`); };
   map.on("rotate", busTurn);
@@ -431,7 +433,13 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     setMe(p) {
       const v = p ? { lat: p.lat, lon: p.lon } : null;
       if (v?.lat !== vision.me?.lat || v?.lon !== vision.me?.lon) { vision.me = v; fogVersion++; drawFog(); }
-      if (p) { meMarker.setLngLat([p.lon, p.lat]); if (!meShown) { meMarker.addTo(map); meShown = true; } }
+      if (p) {
+        meMarker.setLngLat([p.lon, p.lat]); if (!meShown) { meMarker.addTo(map); meShown = true; }
+        meHeading = Number.isFinite(p.heading) ? p.heading : null; meTurn();
+        // the halo pulses a few times (CSS, finite) after a fix, at most every 10 s
+        const e = meMarker.getElement();
+        if (performance.now() - mePulseAt > 10000) { mePulseAt = performance.now(); e.classList.remove("pulse"); void e.offsetWidth; e.classList.add("pulse"); }
+      }
       else if (meShown) { meMarker.remove(); meShown = false; }
     },
     setMeStale(stale) { meMarker.getElement().classList.toggle("stale", !!stale); },   // no fresh fix: grey
