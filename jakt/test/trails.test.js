@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stepTrails, trailFeatures, nearTo, trailColour, TRAILS } from "../trails.js";
+import { stepTrails, trailFeatures, trailSig, nearTo, trailColour, TRAILS } from "../trails.js";
 
 const T0 = Date.parse("2026-03-01T18:00:00Z");
 const v = (id, lat, t = T0, o = {}) => ({ vehicleId: id, line: "3", dest: "Sentrum", lat, lon: 5.33, updated: t, ...o });
@@ -53,14 +53,24 @@ test("trailFeatures: a fading line per step and a head per bus, in the line's co
   let tr = new Map();
   for (let i = 0; i < 5; i++) tr = stepTrails(tr, [v("A", 60.39 + i * 0.001, T0 + i * 10000), v("C", 60.4, T0 + i * 10000, { line: "50E" })], T0 + i * 10000);
   const { segs, heads } = trailFeatures(tr, T0 + 40000);
-  assert.equal(segs.features.length, 4, "C stood still: no line, just a head");
+  assert.equal(segs.features.length, 4, "C stood still: no line");
   const a = segs.features.map(f => f.properties.a);
   assert.ok(a.every((x, i) => i === 0 || x >= a[i - 1]), "older steps fainter: " + a);
   assert.equal(a.at(-1), 1);
-  assert.equal(heads.features.length, 2);
+  assert.deepEqual(heads.features.map(f => f.properties.id), ["A"], "no glowing dot for the parked bus C");
   const h = heads.features.find(f => f.properties.id === "A");
   assert.deepEqual(h.geometry.coordinates, [5.33, 60.394]);
   assert.equal(h.properties.c, trailColour("3"));
   assert.equal(h.properties.dest, "Sentrum");
   assert.equal(trailColour("3"), trailColour("3"));
+});
+test("trailSig: changes with what is drawn, not with a parked bus's refreshed point", () => {
+  let tr = stepTrails(new Map(), [v("A", 60.39), v("P", 60.40)], T0);
+  assert.equal(trailSig(tr), "", "nothing has moved yet");
+  tr = stepTrails(tr, [v("A", 60.391, T0 + 10000), v("P", 60.40, T0 + 10000)], T0 + 10000);
+  const s1 = trailSig(tr);
+  assert.notEqual(s1, "");
+  const tr2 = stepTrails(tr, [v("A", 60.391, T0 + 10000), v("P", 60.40, T0 + 20000)], T0 + 20000);
+  assert.equal(trailSig(tr2), s1, "only P's standing point was refreshed");
+  assert.notEqual(trailSig(stepTrails(tr2, [v("A", 60.392, T0 + 30000)], T0 + 30000)), s1);
 });

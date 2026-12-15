@@ -46,11 +46,13 @@ export const nearTo = (centre, bounds = null, m = TRAILS.NEAR_M) => p =>
   (!!centre && dist(centre, p) <= m) || (!!bounds && p.lat >= bounds.minLat && p.lat <= bounds.maxLat && p.lon >= bounds.minLon && p.lon <= bounds.maxLon);
 
 // GeoJSON for the map: one short line per step with its opacity `a` (old → faint), and a glowing head
-// per bus with { line, dest, c }. A bus seen once has only its head.
+// per bus with { line, dest, c }. Only buses that have moved (two points or more: a bus that stands
+// still keeps one): no glowing dots for parked buses.
 export function trailFeatures(trails, now, maxAgeMs = TRAILS.MAX_AGE_MS) {
   const segs = [], heads = [];
   for (const [id, tr] of trails) {
     const c = trailColour(tr.line), n = tr.pts.length;
+    if (n < 2) continue;
     for (let i = 1; i < n; i++) {
       const a = tr.pts[i - 1], b = tr.pts[i];
       const age = Math.max(0, Math.min(1, (now - b.t) / maxAgeMs)), rank = i / (n - 1 || 1);
@@ -62,3 +64,5 @@ export function trailFeatures(trails, now, maxAgeMs = TRAILS.MAX_AGE_MS) {
   }
   return { segs: { type: "FeatureCollection", features: segs }, heads: { type: "FeatureCollection", features: heads } };
 }
+// Changes when what trailFeatures draws changes (so the map is not handed the same trails again)
+export const trailSig = trails => [...trails].filter(([, t]) => t.pts.length >= 2).map(([id, t]) => `${id}:${t.pts.length}:${t.pts[0].t}:${t.pts.at(-1).t}`).join();

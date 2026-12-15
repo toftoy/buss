@@ -92,7 +92,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   map.on("zoomstart", e => { if (e.originalEvent) emit("zoom"); });   // only the player's own zoom (pinch, wheel, double tap)
 
   // ---------- Sources and layers (kept until the style has loaded) ----------
-  const data = { stretches: empty(), ride: empty(), landmarks: empty(), trails: empty(), "trail-heads": empty() };
+  const data = { stretches: empty(), ride: empty(), landmarks: empty() };
   const setData = (name, fc) => { data[name] = fc; if (loaded) map.getSource(name)?.setData(fc); };
   let rideColour = "#1f7a4d", rideCasing = "#fff";
   const accent = () => dark ? "#4cc28a" : "#1f7a4d";
@@ -105,16 +105,6 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
     }
     if (map.getLayer("stretches")) map.setPaintProperty("stretches", "line-color", accent());
-    if (map.getLayer("trails-core")) trailPaint();
-  }
-  // The other buses' trails: brighter at night; a dark edge by day so the pale colours read on light land
-  function trailPaint() {
-    const g = lights.glow, edge = Math.max(0, 0.55 - light.night * 0.55);
-    map.setPaintProperty("trails-edge", "line-opacity", ["*", ["get", "a"], edge]);
-    map.setPaintProperty("trails-glow", "line-opacity", ["*", ["get", "a"], 0.5 * g]);
-    map.setPaintProperty("trails-core", "line-opacity", ["*", ["get", "a"], g]);
-    map.setPaintProperty("trails-halo", "circle-opacity", 0.55 * g);
-    map.setPaintProperty("trails-head", "circle-stroke-opacity", edge * 1.4);
   }
   // At style load, before any tile is drawn: the unpainted liberty style never shows
   map.on("style.load", () => {
@@ -126,21 +116,6 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     map.addLayer({ id: "stretches", type: "line", source: "stretches", layout: { "line-cap": "round", "line-join": "round" },
       paint: { "line-color": accent(), "line-opacity": ["case", [">", ["get", "n"], 0], 0.8, 0.3],
         "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.5, 16, ["+", 2, ["min", 6, ["get", "n"]]]] } });
-    // the other buses (during a ride): fading trails with a glowing head, under the ride's own line
-    const tl = { "line-cap": "round", "line-join": "round" };
-    map.addLayer({ id: "trails-edge", type: "line", source: "trails", layout: tl, paint: { "line-color": "#1d2a33", "line-width": 4.5, "line-opacity": 0 } });
-    map.addLayer({ id: "trails-glow", type: "line", source: "trails", layout: tl, paint: { "line-color": ["get", "c"], "line-width": 9, "line-blur": 6, "line-opacity": 0 } });
-    map.addLayer({ id: "trails-core", type: "line", source: "trails", layout: tl, paint: { "line-color": ["get", "c"], "line-width": 2.5, "line-opacity": 0 } });
-    map.addLayer({ id: "trails-halo", type: "circle", source: "trail-heads", paint: { "circle-color": ["get", "c"], "circle-radius": 12, "circle-blur": 1, "circle-opacity": 0 } });
-    map.addLayer({ id: "trails-head", type: "circle", source: "trail-heads", paint: { "circle-color": ["get", "c"], "circle-radius": 4.5,
-      "circle-stroke-color": "#1d2a33", "circle-stroke-width": 1.5, "circle-stroke-opacity": 0 } });
-    trailPaint();
-    map.on("click", "trails-head", e => {
-      const f = e.features?.[0]; if (!f) return;
-      popup([...f.geometry.coordinates], `<b>Linje ${esc(f.properties.line)}</b>${f.properties.dest ? ` mot ${esc(f.properties.dest)}` : ""}`);
-    });
-    map.on("mouseenter", "trails-head", () => { map.getCanvas().style.cursor = "pointer"; });
-    map.on("mouseleave", "trails-head", () => { map.getCanvas().style.cursor = ""; });
     map.addLayer({ id: "ride-casing", type: "line", source: "ride", filter: ["==", ["get", "kind"], "ridden"], layout: { "line-cap": "round", "line-join": "round" },
       paint: { "line-color": rideCasing, "line-width": 12, "line-opacity": 0.9 } });
     map.addLayer({ id: "ride-ridden", type: "line", source: "ride", filter: ["==", ["get", "kind"], "ridden"], layout: { "line-cap": "round", "line-join": "round" },
@@ -199,6 +174,39 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   let ahead = null;   // [[lat, lon], …] or null
   let explore = { lines: [], dots: [] }, extra = { lines: [], dots: [] }, fogVersion = 0, fogSig = null;
   const stats = { draws: 0, ms: 0, lastMs: 0, points: 0 };
+  // The other buses' trails (trails.js trailFeatures) on the top canvas, above the fog: the life the ride
+  // passes shows in unexplored land too. Brighter at night; a dark edge by day so the pale colours read.
+  let trails = null, trailHeads = [];
+  function drawTrails(project, tpr) {
+    trailHeads = [];
+    if (!trails?.heads.features.length) return;
+    const g = lights.glow, edge = Math.max(0, 0.55 - light.night * 0.55), segs = trails.segs.features.map(f => {
+      const [a, b] = f.geometry.coordinates;
+      return { p: project(a[1], a[0]), q: project(b[1], b[0]), a: f.properties.a, c: f.properties.c };
+    });
+    tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.lineCap = "round";
+    for (const [w, k, colour] of [[4.5, edge, "#1d2a33"], [11, 0.16 * g, null], [6.5, 0.3 * g, null], [2.5, g, null]]) {   // edge, glow (two soft passes), core
+      if (k <= 0) continue;
+      tx.lineWidth = w;
+      for (const s of segs) { tx.globalAlpha = Math.min(1, s.a * k); tx.strokeStyle = colour || s.c; tx.beginPath(); tx.moveTo(s.p[0], s.p[1]); tx.lineTo(s.q[0], s.q[1]); tx.stroke(); }
+    }
+    for (const f of trails.heads.features) {
+      const [lo, la] = f.geometry.coordinates, [x, y] = project(la, lo), c = f.properties.c;
+      trailHeads.push({ x, y, f });
+      const halo = tx.createRadialGradient(x, y, 0, x, y, 13);
+      halo.addColorStop(0, c); halo.addColorStop(1, "rgba(0,0,0,0)");
+      tx.globalAlpha = 0.6 * g; tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, 13, 0, 2 * Math.PI); tx.fill();
+      tx.globalAlpha = 1; tx.fillStyle = c; tx.beginPath(); tx.arc(x, y, 4.5, 0, 2 * Math.PI); tx.fill();
+      if (edge > 0) { tx.globalAlpha = Math.min(1, edge * 1.4); tx.lineWidth = 1.5; tx.strokeStyle = "#1d2a33"; tx.stroke(); }
+    }
+    tx.globalAlpha = 1;
+  }
+  // Tapping a trail's head (the canvas lets taps through to the map): «Linje 3 mot Sentrum»
+  const headAt = pt => trailHeads.find(h => (h.x - pt.x) ** 2 + (h.y - pt.y) ** 2 <= 16 * 16);
+  map.on("click", e => {
+    const h = headAt(e.point); if (!h) return;
+    popup([...h.f.geometry.coordinates], `<b>Linje ${esc(h.f.properties.line)}</b>${h.f.properties.dest ? ` mot ${esc(h.f.properties.dest)}` : ""}`);
+  });
   function radiusRows(W, H) {
     // metres per CSS px down the screen (a pitched map shows more metres per px towards the top):
     // geometric mean of the across and the along direction at each of 9 heights
@@ -230,6 +238,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     const tw = cv.width, th = cv.height, tpr = tw / W;
     if (top.width !== tw || top.height !== th) { top.width = tw; top.height = th; top.style.width = W + "px"; top.style.height = H + "px"; }
     tx.setTransform(1, 0, 0, 1, 0, 0); tx.clearRect(0, 0, tw, th);
+    drawTrails(project, tpr);
     if (ahead?.length >= 2) {
       tx.setTransform(tpr, 0, 0, tpr, 0, 0);
       tx.beginPath(); for (const [la, lo] of ahead) { const p = project(la, lo); tx.lineTo(p[0], p[1]); }
@@ -405,7 +414,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     setCoins(features) { coinData = features; placeCoins(); },
     setLandmarks(features) { setData("landmarks", { type: "FeatureCollection", features }); },
     // The other buses' trails (trails.js trailFeatures), or null to clear them
-    setTrails(t) { setData("trails", t?.segs || empty()); setData("trail-heads", t?.heads || empty()); },
+    setTrails(t) { if (!t && !trails) return; trails = t?.heads.features.length ? t : null; fogVersion++; drawFog(); },
     // The mood: light (ambience.js lightOf) and lights (lightsOf). Repaints only when the light step
     // changes; the bus's beam and the trails' glow follow through CSS variables and paint.
     setAmbience(l, ls) {
@@ -419,6 +428,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       fogSig = null; drawFog(); map.triggerRepaint();
     },
     ambience: () => ({ light, lights, palette: pal, precip: precip.stats, raining: precip.running }),   // for tests
+    trailHeads: () => trailHeads.map(h => ({ x: h.x, y: h.y, line: h.f.properties.line })),               // for tests
     destroy() { precip.destroy(); clearTimeout(timer); clearTimeout(lostTimer); clearTimeout(bounceTimer); failed = true; darkMq?.removeEventListener?.("change", onTheme); north?.remove(); el.classList.remove("bounce-a", "bounce-b"); try { map.remove(); } catch {} }
   };
 }
