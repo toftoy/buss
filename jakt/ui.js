@@ -591,7 +591,8 @@ async function finish(ended) {
   renderHeader(); drawTreasures(); refreshExplore();
   const reason = { left: "Du gikk av.", terminus: "Bussen kom til endeholdeplassen.", manual: "Du gikk av.", stale: "Siden var lukket for lenge, så turen ble avsluttet der den slapp." }[ended.endReason] || "";
   const label = e => e.type === "card" ? `Nytt kort: ${e.name}` : e.type === "landmark" ? `Landemerke: ${e.name}` : e.type === "treasure" ? `Skatt: ${e.item} ved ${e.name}`
-    : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}` : `Nivå ${e.level}!`;
+    : e.type === "segment" ? (e.isNew ? "Ny strekning" : "Strekning kjørt igjen") : e.type === "badge" ? `Merke: ${e.name}`
+    : e.type === "boarding" ? "Påstigning" : e.type === "distance" ? `Kjørt ${km.format(e.metres / 1000)} km` : `Nivå ${e.level}!`;
   const total = res.state.xp - prevXp;
   panel.dataset.shape = "";
   panel.innerHTML = `<div class="status ok">Turen er ferdig${total ? ` · +${total} poeng` : ""}</div><div class="muted">${esc(reason)}</div>
@@ -671,4 +672,4 @@ else if (ride && ride.state !== "ended") {
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
 // Nothing on the map moves while the page is hidden (CSS animations are paused on html.away)
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("away", document.hidden));
-window.__jakt = { poll, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, dropGps: () => { me = null; } };   // dropGps, view: tests
+window.__jakt = { poll, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, me: () => me, dropGps: () => { me = null; } };   // dropGps, view, me: tests

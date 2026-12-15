@@ -86,7 +86,7 @@ export function toastables(live) {
   const cards = new Map(live.events.filter(e => e.type === "card").map(e => [e.id, e]));
   return [
     ...live.summary.stops.map(s => cards.get("stop:" + s.id) || { type: "stop", id: s.id, name: s.name, zen: s.zen, points: 0 }),
-    ...live.events.filter(e => e.type === "landmark" || e.type === "treasure" || (e.type === "segment" && e.isNew) || e.type === "level")
+    ...live.events.filter(e => e.type === "boarding" || e.type === "landmark" || e.type === "treasure" || (e.type === "segment" && e.isNew) || e.type === "level")
   ];
 }
 // Toasts to show now: toastables not shown before. `seen` is a Set of keys, returned updated (a new Set).
@@ -106,6 +106,7 @@ export function toastText(e) {
     case "landmark": return { title: e.name, sub: `Landemerke${zen}`, points: e.points };
     case "treasure": return { title: "Skatt!", sub: `${e.item} ved ${e.name}${zen}`, points: e.points };
     case "segment": return { title: "Ny strekning", sub: e.zen ? "zen" : "", points: e.points };
+    case "boarding": return { title: "Påstigning!", sub: `Linje ${e.line} · poengene teller fra nå`, points: e.points };
     case "level": return { title: `Nivå ${e.level}!`, sub: "innen rekkevidde – låses inn når du går av", points: 0 };
     default: return { title: e.name || e.type, sub: "", points: e.points || 0 };
   }

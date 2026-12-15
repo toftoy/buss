@@ -84,3 +84,23 @@ test("badges: tunnel, zen ride, 5 lines, night, 7-day streak, line complete, 3 t
   for (let i = 0; i < 3; i++) { const r = applyRide(ch, summary({ id: "c" + i, startedAt: T + i * 900000, endedAt: T + i * 900000 + 600000 }), ctx); ch = r.state; got.push(...r.events.map(e => e.id)); }
   assert.ok(got.includes("transfers-3"));
 });
+
+test("points from boarding on, and one per 250 m driven (zen metres count 1.25×; feed glitches don't)", async () => {
+  const { applyRide, emptyState, POINTS } = await import("../game.js");
+  const at = (km, zen = false) => ({ lat: 60.39 + km / 111.2, lon: 5.33, zen });
+  const sum = path => ({ line: "27", startedAt: 0, endedAt: 1, tunnelPassages: 0, allZen: false, path, stops: [], segments: [] });
+  const pts = (ev, type) => ev.filter(e => e.type === type).reduce((a, e) => a + e.points, 0);
+  // just confirmed: one sample, boarding only
+  let { events } = applyRide(emptyState(), sum([at(0)]));
+  assert.equal(pts(events, "boarding"), POINTS.boarding);
+  assert.equal(pts(events, "distance"), 0);
+  // 1.1 km: 4 points
+  ({ events } = applyRide(emptyState(), sum([at(0), at(0.5), at(1.1)])));
+  assert.equal(pts(events, "distance"), 4);
+  // 1 km plain + 1 km zen: 4 + 5 (a hair over, against rounding)
+  ({ events } = applyRide(emptyState(), sum([at(0), at(1.01), at(2.01, true)])));
+  assert.deepEqual(events.filter(e => e.type === "distance").map(e => [e.id, e.zen, e.points]), [["distance", false, 4], ["distance:zen", true, 5]]);
+  // a 10 km jump in the feed counts nothing
+  ({ events } = applyRide(emptyState(), sum([at(0), at(10)])));
+  assert.equal(pts(events, "distance"), 0);
+});

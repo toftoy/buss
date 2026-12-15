@@ -173,6 +173,8 @@ t("page: holding the zen screen while the ride ends leaves no broken active ride
   await page.mouse.move(200, 300); await page.mouse.down();
   // the player walks away while the bus drives on: three misses end the ride during the hold
   await context.setGeolocation({ latitude: pos.lat - 0.02, longitude: 5.3301 });
+  // the new fix arrives asynchronously: polling before it lands saw the player still on the bus (the flake)
+  await page.waitForFunction(lat => window.__jakt.me()?.lat < lat, pos.lat - 0.01);
   for (let i = 0; i < 3; i++) { pos.lat += 0.0005; await page.evaluate(() => window.__jakt.poll()); }
   await page.getByText("Turen er ferdig").waitFor();
   await page.clock.runFor(2100); await page.mouse.up();
