@@ -4,6 +4,7 @@
 const IDLE_MS = 120000;
 const slowDevice = () => (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 2;
 
+// wakeOn: the map's element: touches there wake the rain, and its size is the canvas's
 export function createPrecip(canvas, wakeOn) {
   const ctx = canvas.getContext("2d");
   const fps = slowDevice() ? 20 : 30, frameMs = 1000 / fps;
@@ -13,7 +14,7 @@ export function createPrecip(canvas, wakeOn) {
   const canRun = () => density > 0 && !document.hidden && !html.classList.contains("zen") && !html.classList.contains("away")
     && performance.now() - activeAt < IDLE_MS && canvas.isConnected;
   function size() {
-    const W = canvas.parentElement?.clientWidth || 0, H = canvas.parentElement?.clientHeight || 0, pr = Math.min(1.5, window.devicePixelRatio || 1);
+    const W = wakeOn.clientWidth || 0, H = wakeOn.clientHeight || 0, pr = Math.min(1.5, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(W * pr) || canvas.height !== Math.round(H * pr)) {
       canvas.width = Math.round(W * pr); canvas.height = Math.round(H * pr); canvas.style.width = W + "px"; canvas.style.height = H + "px";
     }
