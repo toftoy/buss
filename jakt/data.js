@@ -68,15 +68,20 @@ export async function fetchPatterns(lineRef, fetchImpl = fetch) {
   return parsePatterns(await gql(JOURNEY_URL, q, { id: lineRef }, fetchImpl));
 }
 
-export function parseBusStops(json) {
-  return (json?.data?.stopPlacesByBbox || [])
-    .filter(s => (s.transportMode || []).includes("bus") && s.latitude != null)
-    .map(s => ({ id: s.id, name: s.name, lat: s.latitude, lon: s.longitude }));
-}
-export async function fetchBusStops(bbox = BERGEN_BBOX, fetchImpl = fetch) {
+const stopsOfMode = (json, modes) => (json?.data?.stopPlacesByBbox || [])
+  .filter(s => (s.transportMode || []).some(m => modes.includes(m)) && s.latitude != null)
+  .map(s => ({ id: s.id, name: s.name, lat: s.latitude, lon: s.longitude }));
+export const parseBusStops = json => stopsOfMode(json, ["bus"]);
+// Tram and metro stops (Bybanen, trikk, T-bane): the check-in finds the nearest ones on the phone, so the
+// player's position never has to be sent anywhere
+export const parseRailStops = json => stopsOfMode(json, ["tram", "metro"]);
+// One request per grid cell (cell + margin, ~20 km across) gives both the bus stops and the rail stops
+export async function fetchStopsInBox(bbox = BERGEN_BBOX, fetchImpl = fetch) {
   const q = `{ stopPlacesByBbox(minimumLatitude: ${bbox.minLat}, minimumLongitude: ${bbox.minLon}, maximumLatitude: ${bbox.maxLat}, maximumLongitude: ${bbox.maxLon}) { id name latitude longitude transportMode } }`;
-  return parseBusStops(await gql(JOURNEY_URL, q, {}, fetchImpl));
+  const json = await gql(JOURNEY_URL, q, {}, fetchImpl);
+  return { bus: parseBusStops(json), rail: parseRailStops(json) };
 }
+export async function fetchBusStops(bbox = BERGEN_BBOX, fetchImpl = fetch) { return (await fetchStopsInBox(bbox, fetchImpl)).bus; }
 
 // Well-known places: only those with a Wikidata entry
 export function parseLandmarks(json) {
@@ -109,30 +114,32 @@ export async function fetchStopLineCounts(ids, fetchImpl = fetch) {
 }
 
 // Departures from tram and metro stops near the player (rail without real-time positions): one request,
-// only when the player taps to check in. From PAST_MS ago, so the one just boarded is still there.
-export function parseRailDepartures(json) {
-  const out = [];
-  for (const e of json?.data?.nearest?.edges || []) {
-    const s = e?.node?.place;
-    for (const c of s?.estimatedCalls || []) {
+// only when the player taps to check in. It names the stops (found on the phone from the cell's stop list),
+// never the player's position. From PAST_MS ago, so the one just boarded is still there.
+// `stops`: [{ id, distance }] — the distance is the phone's own, kept for sorting.
+export function parseRailDepartures(json, stops = []) {
+  const out = [], distOf = new Map(stops.map(s => [s.id, s.distance]));
+  for (const s of json?.data?.stopPlaces || []) {
+    if (!s?.id) continue;
+    for (const c of s.estimatedCalls || []) {
       const sj = c?.serviceJourney, line = sj?.line, time = Date.parse(c?.expectedDepartureTime);
       if (!sj?.id || !line?.id || !line.publicCode || !Number.isFinite(time) || c.cancellation) continue;
       if (line.transportMode !== "tram" && line.transportMode !== "metro") continue;
       const colour = /^[0-9a-f]{6}$/i.test(line.presentation?.colour || "") ? "#" + line.presentation.colour : null;
       out.push({ sj: sj.id, line: line.publicCode, lineRef: line.id, mode: line.transportMode, colour, dest: c.destinationDisplay?.frontText || "",
         patternId: sj.journeyPattern?.id || null, direction: sj.journeyPattern?.directionType || "", stopId: s.id, stopName: s.name,
-        distance: Number(e.node.distance) || 0, time });
+        distance: Number(distOf.get(s.id)) || 0, time });
     }
   }
   return out;
 }
-export async function fetchRailDepartures(me, { now = Date.now(), maxM = 150, pastMs = 180000 } = {}, fetchImpl = fetch) {
-  const q = `query($lat: Float!, $lon: Float!, $max: Float!, $start: DateTime) { nearest(latitude: $lat, longitude: $lon, maximumDistance: $max,
-    filterByPlaceTypes: [stopPlace], filterByModes: [tram, metro], first: 6) { edges { node { distance place { ... on StopPlace { id name
+export async function fetchRailDepartures(stops, { now = Date.now(), pastMs = 180000 } = {}, fetchImpl = fetch) {
+  if (!stops.length) return [];
+  const q = `query($ids: [String]!, $start: DateTime) { stopPlaces(ids: $ids) { id name
     estimatedCalls(startTime: $start, timeRange: 3600, numberOfDepartures: 30, arrivalDeparture: departures, whiteListedModes: [tram, metro]) {
     expectedDepartureTime cancellation destinationDisplay { frontText }
-    serviceJourney { id journeyPattern { id directionType } line { id publicCode transportMode presentation { colour } } } } } } } } } }`;
-  return parseRailDepartures(await gql(JOURNEY_URL, q, { lat: me.lat, lon: me.lon, max: maxM, start: new Date(now - pastMs).toISOString() }, fetchImpl));
+    serviceJourney { id journeyPattern { id directionType } line { id publicCode transportMode presentation { colour } } } } } }`;
+  return parseRailDepartures(await gql(JOURNEY_URL, q, { ids: stops.map(s => s.id), start: new Date(now - pastMs).toISOString() }, fetchImpl), stops);
 }
 
 // Rail tunnels from OpenStreetMap (tram, light rail, metro), for the area around a rail ride

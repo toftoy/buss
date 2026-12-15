@@ -265,7 +265,7 @@ t("page: in Oslo (no Ruter bus positions) the start screen offers rail check-in 
   await page.route("**/realtime/v2/vehicles/graphql", r => { vq.push(JSON.parse(r.request().postData()).query); r.fulfill({ json: { data: { vehicles: [] } } }); });
   await routeDepartures(page, nq, now => [
     railCall("RUT:ServiceJourney:t4", { id: "RUT:Line:4", publicCode: "4", transportMode: "metro", presentation: { colour: "EC700C" } }, "Vestli", now + 2 * 60000, "RUT:JourneyPattern:4", "inbound"),
-    railCall("RUT:ServiceJourney:t17", { id: "RUT:Line:17", publicCode: "17", transportMode: "tram", presentation: { colour: "0B91EF" } }, "Rikshospitalet", now + 4 * 60000, "RUT:JourneyPattern:17", "outbound")], { name: "Jernbanetorget" });
+    railCall("RUT:ServiceJourney:t17", { id: "RUT:Line:17", publicCode: "17", transportMode: "tram", presentation: { colour: "0B91EF" } }, "Rikshospitalet", now + 4 * 60000, "RUT:JourneyPattern:17", "outbound")], { name: "Jernbanetorget", at: [59.9112, 10.7520], id: "NSR:StopPlace:58366" });
   await context.setGeolocation({ latitude: 59.9111, longitude: 10.7528 });   // Oslo S
   await page.goto(url + "jakt.html");
   await page.getByText("Ruter (Oslo) deler ikke bussposisjoner med Entur, så her kan du bare sjekke inn på trikk og T-bane.").waitFor();
@@ -290,13 +290,17 @@ t("page: in Oslo (no Ruter bus positions) the start screen offers rail check-in 
 // --- rail without real-time positions (Bybanen): departures from the stop, the phone's own GPS confirms ---
 const railCall = (sj, line, dest, time, jp, dir) => ({ expectedDepartureTime: new Date(time).toISOString(), cancellation: false, destinationDisplay: { frontText: dest },
   serviceJourney: { id: sj, journeyPattern: { id: jp, directionType: dir }, line } });
-// The `nearest` query answers with these calls at one stop; every request is logged in `log`
-async function routeDepartures(page, log, calls, { name = "Stopp 0", lineJson: lj = null } = {}) {
+// One tram stop (at `at`) in the cell's stop list; the departures query answers with these calls there.
+// Every departures request is logged in `log`.
+async function routeDepartures(page, log, calls, { name = "Stopp 0", lineJson: lj = null, at = [60.39, 5.33], id = "NSR:StopPlace:0" } = {}) {
   await page.route("**/journey-planner/v3/graphql", async (r, req) => {
     const body = JSON.parse(r.request().postData());
-    if (body.query.includes("nearest(")) {
+    if (body.query.includes("stopPlacesByBbox"))
+      return r.fulfill({ json: { data: { stopPlacesByBbox: [...stops.filter(s => s.stopPlace.id !== id).map(s => ({ id: s.stopPlace.id, name: s.name, latitude: s.latitude, longitude: s.longitude, transportMode: ["bus"] })),
+        { id, name, latitude: at[0], longitude: at[1], transportMode: ["bus", "tram"] }] } } });
+    if (body.query.includes("estimatedCalls")) {
       log.push(body.variables);
-      return r.fulfill({ json: { data: { nearest: { edges: [{ node: { distance: 40, place: { id: "NSR:StopPlace:0", name, estimatedCalls: calls(Date.now()) } } }] } } } });
+      return r.fulfill({ json: { data: { stopPlaces: [{ id, name, estimatedCalls: calls(Date.now()) }] } } });
     }
     if (lj && body.query.includes("journeyPatterns")) return r.fulfill({ json: lj });
     return r.fallback();
@@ -358,8 +362,9 @@ t("rail: check in on a Bybanen departure, ride with GPS only, confirm, score and
   assert.equal(await page.evaluate(() => window.__jakt.store.getActive()), null, "the active record is cleared after a rail ride");
   assert.equal(vq.length, 1, "one vehicle request (the check-in list), none during the rail ride");
   assert.equal(nq.length, 1, "departures fetched once");
-  // the position sent is rounded to 4 decimals, the radius widened by 20 m for it
-  assert.deepEqual([nq[0].lat, nq[0].lon, nq[0].max], [60.3905, 5.3301, 170]);
+  // the departures request names the stop found on the phone, never the player's position
+  assert.deepEqual(nq[0].ids, ["NSR:StopPlace:0"]);
+  assert.ok(!/lat|lon/i.test(JSON.stringify(nq[0])), JSON.stringify(nq[0]));
   assert.equal(lq.length, 1, "the route is fetched once");
   const [stored] = await page.evaluate(() => window.__jakt.store.listRides());
   assert.ok(!("path" in stored), "the GPS track is never stored");

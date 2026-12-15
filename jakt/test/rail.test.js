@@ -27,13 +27,13 @@ function go(ride, steps, { t0 = 0, lat0 = 60.39, mps = 5.5, lon = 5.3301, good =
   return { ride, events };
 }
 
-test("departures: parsed from nearest + estimatedCalls; cancelled, bus and broken calls left out", () => {
+test("departures: parsed from the named stops' estimatedCalls (distance from the phone); cancelled, bus and broken calls left out", () => {
   const call = (sj, code, mode, min, extra = {}) => ({ expectedDepartureTime: new Date(Date.UTC(2026, 0, 1, 8, min)).toISOString(), cancellation: false,
     destinationDisplay: { frontText: "Byparken" }, serviceJourney: { id: sj, journeyPattern: { id: "JP", directionType: "inbound" },
       line: { id: "SKY:Line:" + code, publicCode: code, transportMode: mode, presentation: { colour: null } } }, ...extra });
-  const json = { data: { nearest: { edges: [{ node: { distance: 62.4, place: { id: "NSR:StopPlace:31374", name: "Kronstad", estimatedCalls: [
-    call("a", "1", "tram", 3), call("b", "2", "tram", 4, { cancellation: true }), call("c", "20", "bus", 5), { expectedDepartureTime: "x" }] } } }] } } };
-  const list = parseRailDepartures(json);
+  const json = { data: { stopPlaces: [{ id: "NSR:StopPlace:31374", name: "Kronstad", estimatedCalls: [
+    call("a", "1", "tram", 3), call("b", "2", "tram", 4, { cancellation: true }), call("c", "20", "bus", 5), { expectedDepartureTime: "x" }] }, null] } };
+  const list = parseRailDepartures(json, [{ id: "NSR:StopPlace:31374", distance: 62.4 }]);
   assert.equal(list.length, 1);
   assert.deepEqual(list[0], { sj: "a", line: "1", lineRef: "SKY:Line:1", mode: "tram", colour: null, dest: "Byparken", patternId: "JP", direction: "inbound",
     stopId: "NSR:StopPlace:31374", stopName: "Kronstad", distance: 62.4, time: Date.UTC(2026, 0, 1, 8, 3) });

@@ -1,5 +1,5 @@
 // Screens and wiring for Bussjakt.
-import { fetchVehicles, fetchPatterns, fetchBusStops, fetchLandmarks, fetchStopLineCounts, fetchRailDepartures, fetchRailTunnels, backoffMs, RETRY_MAX } from "./data.js";
+import { fetchVehicles, fetchPatterns, fetchStopsInBox, fetchLandmarks, fetchStopLineCounts, fetchRailDepartures, fetchRailTunnels, backoffMs, RETRY_MAX } from "./data.js";
 import { RIDE, candidates, startRide, stepRide, endRide, setZen, expireIfStale, atTerminus, summarize, fitPattern } from "./ride.js";
 import { emptyState, dateKey, dailyTreasures, applyRide, rarityFromLineCount, badgeName, strength, BADGES } from "./game.js";
 import { liveScore, freshToasts, toastText, zenNote as zenNoteOf, zenNoteText, xpBar, confirmProgress, plural as pluralOf, textOn } from "./live.js";
@@ -212,16 +212,23 @@ function pinHere(p) {
   if (pins !== before) { pinsByDay = prunePins({ ...pinsByDay, [day]: pins }); lsSet(PIN_KEY, JSON.stringify(pinsByDay)); }
 }
 // One fetch per cell at a time: callers that come while it runs (the map arriving, a GPS fix) share it
+// One request per cell gives the bus stops (coins, treasures) and the rail stops (rail check-in) together
 const stopFetches = new Map();
+function fetchCellStops(key) {
+  if (!stopFetches.has(key)) stopFetches.set(key, (async () => {
+    try {
+      const s = await fetchStopsInBox(cellBox(cellFromKey(key)));
+      await store.setCache("stops:" + key, s.bus, WEEK); await store.setCache("railstops:" + key, s.rail, WEEK);
+      return s;
+    } finally { stopFetches.delete(key); }
+  })());
+  return stopFetches.get(key);
+}
+// Rail stops of a cell; throws when they can't be fetched (so a failure isn't remembered as "no stops")
+async function railStopPool(key) { return (await store.getCache("railstops:" + key)) || (await fetchCellStops(key)).rail; }
 async function stopPool(key) {
   let pool = await store.getCache("stops:" + key);
-  if (!pool) {
-    if (!stopFetches.has(key)) stopFetches.set(key, (async () => {
-      try { const p = await fetchBusStops(cellBox(cellFromKey(key))); await store.setCache("stops:" + key, p, WEEK); return p; } catch { return []; }
-      finally { stopFetches.delete(key); }
-    })());
-    pool = await stopFetches.get(key);
-  }
+  if (!pool) pool = await fetchCellStops(key).then(s => s.bus, () => []);
   if (pool.length && pools.get(key) !== pool) { pools.set(key, pool); refreshCoins(); }
   return pool;
 }
@@ -326,10 +333,14 @@ function refreshRegionPicker() {
   sel.value = regionChoice;
 }
 // Rail without real-time positions (Bybanen, trikk, T-bane): departures from the stops within 150 m,
-// fetched only on the check-in tap and at most once a minute (see departureCache). The position sent is
-// rounded to 4 decimals (~10 m), with 20 m more search radius for it.
-const r4 = x => Math.round(x * 1e4) / 1e4;
-const railDepartures = departureCache(p => fetchRailDepartures({ lat: r4(p.lat), lon: r4(p.lon) }, { now: Date.now(), maxM: RAIL.STOP_M + 20, pastMs: RAIL.PAST_MS }), dist);
+// fetched only on the check-in tap and at most once a minute (see departureCache). The nearest stops are
+// found on the phone, in the cell's stop list (fetched for the whole cell, like the bus stops), and only
+// their ids are sent: the player's position is not.
+const railDepartures = departureCache(async p => {
+  const near = (await railStopPool(cellKey(cellOf(p)))).map(s => ({ id: s.id, distance: dist(p, s) }))
+    .filter(s => s.distance <= RAIL.STOP_M).sort((a, b) => a.distance - b.distance).slice(0, 6);
+  return fetchRailDepartures(near, { now: Date.now(), pastMs: RAIL.PAST_MS });
+}, dist);
 // Areas with rail that sends no positions: Bybanen in Bergen; Oslo (rail only) is `blocked()`
 const railHere = () => region().id === "SKY";
 const checkInLabel = () => blocked() ? "Jeg er på trikken eller T-banen" : railHere() ? "Jeg er på bussen eller Bybanen" : "Jeg er på bussen";

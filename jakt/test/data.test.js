@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseVehicles, parsePatterns, parseBusStops, parseLandmarks, parseStopLineCounts, fetchVehicles, backoffMs, RETRY_MAX } from "../data.js";
+import { parseVehicles, parsePatterns, parseBusStops, parseRailStops, fetchRailDepartures, parseLandmarks, parseStopLineCounts, fetchVehicles, backoffMs, RETRY_MAX } from "../data.js";
 
 const veh = (id, status, updated, extra = {}) => ({
   vehicleId: id, vehicleStatus: status, lastUpdated: updated, destinationName: "Åsane terminal", bearing: 10,
@@ -106,4 +106,21 @@ test("parsePatterns: line colour from Entur when it has one (Ruter), else null (
   assert.equal(parsePatterns(line("E60000"))[0].colour, "#E60000");
   assert.equal(parsePatterns(line(null))[0].colour, null);
   assert.equal(parsePatterns(line("red;x"))[0].colour, null);
+});
+
+test("rail stops come from the same cell list as bus stops; the departures request names stops, never a position", async () => {
+  const json = { data: { stopPlacesByBbox: [
+    { id: "A", name: "Busstopp", latitude: 60.39, longitude: 5.33, transportMode: ["bus"] },
+    { id: "B", name: "Bybanestopp", latitude: 60.38, longitude: 5.34, transportMode: ["tram"] },
+    { id: "C", name: "Begge", latitude: 60.37, longitude: 5.35, transportMode: ["bus", "metro"] }] } };
+  assert.deepEqual(parseBusStops(json).map(s => s.id), ["A", "C"]);
+  assert.deepEqual(parseRailStops(json).map(s => s.id), ["B", "C"]);
+  let sent = null;
+  const fake = async (url, opts) => { sent = JSON.parse(opts.body); return { ok: true, json: async () => ({ data: { stopPlaces: [] } }) }; };
+  assert.deepEqual(await fetchRailDepartures([{ id: "B", distance: 40 }], { now: 0 }, fake), []);
+  assert.deepEqual(sent.variables.ids, ["B"]);
+  assert.ok(!/lat|lon/i.test(JSON.stringify(sent.variables)), "no coordinates in the request: " + JSON.stringify(sent.variables));
+  sent = null;
+  assert.deepEqual(await fetchRailDepartures([], {}, fake), []);
+  assert.equal(sent, null, "no stops near: no request");
 });
