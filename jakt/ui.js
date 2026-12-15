@@ -10,6 +10,8 @@ import { REGIONS, DEFAULT_REGION, regionById, nearestRegion, cellOf, cellKey, ce
 import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, coverage, gameCellKm, exploredText, coinFeatures, chestMarkers, landmarkFeatures, livePickups, segmentShapes } from "./explore.js";
 import { glAvailable, createGlMap } from "./map-gl.js";
 import { createLeafletMap } from "./map-leaflet.js";
+import { lightOf, lightsOf, chipOf } from "./ambience.js";
+import { stepTrails, trailFeatures, trailSig, nearTo } from "./trails.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -63,7 +65,7 @@ const loadFile = (src, ms = LOAD_MS) => new Promise((resolve, reject) => {
 });
 // No map (still loading, or offline and no Leaflet): the game works without one
 const noMap = () => ({ kind: "none", on() {}, getZoom: () => 14, setView() {}, setMe() {}, setMeStale() {}, setBus() {}, setRideLines() {}, setRideStops() {}, clearRide() {}, follow() {},
-  setTreasures() {}, setStretches() {}, setExplore() {}, setCoins() {}, setLandmarks() {}, destroy() {} });
+  setTreasures() {}, setStretches() {}, setExplore() {}, setCoins() {}, setLandmarks() {}, setTrails() {}, setAmbience() {}, destroy() {} });
 const mapCentre = () => me || lastBus || { lat: region().centre[0], lon: region().centre[1] };
 // Each map gets its own box in #map, so a fallback can be built while the failed one is still there
 function inBox(make) {
@@ -97,6 +99,7 @@ function adoptMap() {
   coinSig = liveSig = chestSig = null; drawnSig = null;
   showMe(); markStale(); if (me && !(ride && following)) centreOnMe();
   drawTreasures(); refreshExplore(); drawRide();
+  showChip(); trailsDrawn = null; ambience(); drawTrails();   // the plain map (a fallback) has no chip, mood or trails
 }
 useMap(gameMap());
 // Jump to the player: once on the first fix (unless they already moved the map), and on the button
@@ -108,7 +111,7 @@ const stopFollowing = () => { if (ride && following) { following = false; follow
 function onMapEvent(type, data) {
   if (type === "drag") { centredOnce = true; stopFollowing(); }
   else if (type === "zoom") stopFollowing();
-  else if (type === "view") loadViewPools(data);
+  else if (type === "view") { viewBounds = data.bounds; loadViewPools(data); }
 }
 const centreOnMe = () => mv.setView(me, Math.max(mv.getZoom(), 16));
 const showMe = () => mv.setMe(me && !onBus() ? me : null);
@@ -160,6 +163,8 @@ function onFix(p) {
     if (autoBlocked && !ride && $("region")) showStart(); else refreshRegionPicker();
   }
   pinHere(me); prefetchLandmarks(me);
+  const wa = weatherAt();
+  if (Weather && wa && Weather.cellOf(wa.lat, wa.lon).key !== wxCell) ambience();   // into another weather cell
   if (treasureSig() !== drawnSig) drawTreasures();   // first fix, a new day, or moved to another area
   markStale();
   if (ride) showRide();   // clears «Venter på GPS» at once
@@ -500,6 +505,45 @@ function drawRide() {
   showLive();
 }
 
+// ---------- Mood: time of day, the weather, the other buses ----------
+// The sun (weather.js) at the player and the weather of their cell (met.no via weather.js's fetcher:
+// cached to Expires, backoff, 4 decimals) set the game map's mood; a chip shows the weather. Checked
+// once a minute while the page shows and not in zen; the map repaints only when the light step changes.
+const Weather = globalThis.Weather || null;
+let wx = null, wxCell = null, trails = new Map(), viewBounds = null;
+const wxFetcher = Weather?.createFetcher({ storage: (() => { try { return localStorage; } catch { return null; } })(), maxPerView: 2 });
+const weatherAt = () => (ride && lastBus) || me;   // the player's cell only (no weather before a position)
+async function ambience() {
+  if (!Weather || document.hidden || !zen.hidden || mv.kind !== "gl") return;
+  const at = weatherAt();
+  if (at) {
+    const cell = Weather.cellOf(at.lat, at.lon), pt = { lat: at.lat, lon: at.lon, cell };
+    if (cell.key !== wxCell) wx = null;
+    wxCell = cell.key;
+    try { wx = (await wxFetcher.update([pt]))[0]?.s || wxFetcher.peek(pt) || wx; } catch {}
+    if (wxCell !== cell.key || !zen.hidden) return;   // moved on, or zen, while waiting
+  }
+  const p = at || mapCentre(), sun = Weather.solarPosition(new Date(Date.now()), p.lat, p.lon);
+  const light = lightOf(sun.elevation, wx), lights = lightsOf(light, wx);
+  showChip();
+  mv.setAmbience(light, lights);   // the map skips what did not change
+}
+function showChip() {
+  const el = $("wxchip"), c = mv.kind === "gl" ? chipOf(wx, Date.now()) : null;
+  el.hidden = !c;
+  if (c && el.textContent !== c.short) { el.textContent = c.short; el.setAttribute("aria-label", c.long); el.title = c.long; }
+}
+let trailsDrawn = null;   // what the map has: the map is only handed trails that changed
+function drawTrails() {
+  if (!zen.hidden) return;   // zen: no map work; leaving zen draws them
+  const sig = ride ? trailSig(trails) : "";
+  if (sig === trailsDrawn) return;
+  trailsDrawn = sig;
+  mv.setTrails(sig ? trailFeatures(trails, Date.now()) : null);
+}
+setInterval(ambience, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) ambience(); });
+
 // ---------- Zen mode ----------
 const zen = $("zen");
 // Black the whole screen, including the browser's own bars where it follows theme-color (Safari does)
@@ -550,6 +594,7 @@ async function leaveZen() {
   holdTimer = null;
   if (!ride) return;   // the ride ended during the hold
   showZen(false);
+  ambience(); drawTrails();   // nothing of the mood or the trails was drawn behind the zen screen
   ride = setZen(ride, false);
   const from = zenStart?.samples || 0; zenStart = null;
   await store.setActive(ride);
@@ -610,6 +655,9 @@ async function pollOnce() {
   ride = gap ? setZen(r.ride, true) : r.ride; lastEvent = r.event;
   if (ride.samples.length > before) hiddenGap = false;
   if (rail ? ride.at : bus) lastBus = rail ? ride.at : bus;
+  // the other buses from the same list: no request of their own (a rail ride polls no vehicles: no trails)
+  trails = stepTrails(trails, rail ? [] : vehicles, Date.now(), { skip: ride.vehicleId, near: nearTo(lastBus || me, viewBounds) });
+  drawTrails();
   await store.setActive(ride);
   if (!ride) return;   // «Gå av» while saving
   if (ride.state === "ended") return finish(ride);
@@ -620,6 +668,7 @@ async function finish(ended) {
   clearTimeout(holdTimer); holdTimer = null;
   zenNote = null; zenStart = null; hiddenGap = false;
   ride = null; live = null; seenToasts = new Set(); lastBus = null; liveCtx = { sig: null, value: {} };
+  trails = new Map(); drawTrails();   // the trails belong to the ride
   drawRide(); showZen(false); await store.setActive(null); releaseAwake();
   if (ended.state !== "ended") ended = endRide(ended, Date.now(), "manual");
   if (!ended.samples.length) { showStart("Turen ble ikke bekreftet, så den gir ingen poeng."); return; }
@@ -726,4 +775,4 @@ else if (ride && ride.state !== "ended") {
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
 // Nothing on the map moves while the page is hidden (CSS animations are paused on html.away)
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("away", document.hidden));
-window.__jakt = { poll, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, me: () => me, dropGps: () => { me = null; } };   // dropGps, view, me: tests
+window.__jakt = { poll, ambience, trails: () => trails, wx: () => wx, state: () => state, ride: () => ride, live: () => live, store, view: () => mv, me: () => me, dropGps: () => { me = null; } };   // dropGps, view, me: tests

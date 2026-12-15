@@ -2,9 +2,10 @@
 // palette (gamestyle.js), tilted, with low 3D houses. Unexplored land lies under a grey haze; what the
 // player has ridden is cleared (fog of war, drawn on a canvas over the map, only when the map draws).
 // Stops are coins, today's treasures bouncing chests. Same interface as map-leaflet.js.
-import { restyleOps, PALETTE } from "./gamestyle.js";
+import { restyleOps } from "./gamestyle.js";
 import { fogStrokes } from "./explore.js";
-import { busHtml } from "./map-leaflet.js";
+import { moodPalette, parseColour } from "./ambience.js";
+import { createPrecip } from "./precip.js";
 
 export const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 const PITCH = 35, STYLE_TIMEOUT_MS = 15000, CONTEXT_LOST_MS = 5000;
@@ -44,6 +45,30 @@ const CHEST = `<svg viewBox="0 0 28 26" aria-hidden="true"><path class="lid" d="
 const CHEST_OPEN = `<svg viewBox="0 0 28 26" aria-hidden="true"><path d="M4 4l20-2 1 6H4z" fill="#c8733a" stroke="#5b2e12" stroke-width="1.5"/>
   <path d="M3 11h22v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#a4552a" stroke="#5b2e12" stroke-width="1.5"/><ellipse cx="14" cy="11.5" rx="10" ry="2.2" fill="#3a1c0a"/></svg>`;
 
+// Tileable value noise (3 octaves), 0..1, made once per map: the fog's cloud texture
+function cloudNoise(n) {
+  const out = new Float32Array(n * n);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (const [cells, w] of [[4, 0.55], [8, 0.3], [16, 0.15]]) {
+    const g = Array.from({ length: cells * cells }, rnd), at = (i, j) => g[((j + cells) % cells) * cells + ((i + cells) % cells)];
+    const sm = t => t * t * (3 - 2 * t);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const fx = x / n * cells, fy = y / n * cells, i = Math.floor(fx), j = Math.floor(fy), u = sm(fx - i), v = sm(fy - j);
+      const a = at(i, j) + (at(i + 1, j) - at(i, j)) * u, b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * u;
+      out[y * n + x] += w * (a + (b - a) * v);
+    }
+  }
+  let lo = Infinity, hi = -Infinity; for (const v of out) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (let i = 0; i < out.length; i++) out[i] = (out[i] - lo) / (hi - lo || 1);
+  return out;
+}
+// The ride's bus, seen from above: a body in the line colour with headlights, a soft beam ahead and
+// red tail lights, turned to its bearing; the round line badge stays upright on top. The beam's
+// strength is the map's --beam (time of day, weather): CSS only, nothing per frame.
+export const litBusHtml = (b, o) => `<div class="rbus lit" style="--c:${o.colour};--ct:${o.text};--r:${b.bearing ?? 0}deg">`
+  + (b.bearing != null ? `<div class="arrow"><i class="beam"></i><i class="body"><i class="hl"></i><i class="hl r"></i><i class="tl"></i><i class="tl r"></i></i></div>` : "")
+  + `<div class="b">${esc(o.line)}</div>${o.withMe ? `<span class="you" title="Du"></span>` : ""}</div>`;
+
 export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = () => true }) {
   const ml = window.maplibregl;
   const map = new ml.Map({
@@ -71,8 +96,12 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   const setData = (name, fc) => { data[name] = fc; if (loaded) map.getSource(name)?.setData(fc); };
   let rideColour = "#1f7a4d", rideCasing = "#fff";
   const accent = () => dark ? "#4cc28a" : "#1f7a4d";
+  // The mood (ambience.js): the light step and weather now; the palette follows it and the UI theme
+  let light = { night: 0, dusk: 0, overcast: 0, wet: false, fog: false, snow: false, key: "day" }, lights = { beam: 0.2, glow: 0.55, precip: 0, snow: 0 };
+  let pal = moodPalette(light, dark);
   function restyle() {
-    for (const o of restyleOps(map.getStyle().layers, dark)) {
+    pal = moodPalette(light, dark);
+    for (const o of restyleOps(map.getStyle().layers, dark, pal)) {
       try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
     }
     if (map.getLayer("stretches")) map.setPaintProperty("stretches", "line-color", accent());
@@ -107,24 +136,77 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   });
   let pop = null;
   const popup = (lngLat, html) => { pop?.remove(); pop = new ml.Popup({ closeButton: false, offset: 14, className: "gamepop" }).setLngLat(lngLat).setHTML(html).addTo(map); };
-  const onTheme = () => { dark = !!darkMq?.matches; if (loaded) restyle(); fogSig = null; drawFog(); };
+  const onTheme = () => { dark = !!darkMq?.matches; if (loaded) restyle(); else pal = moodPalette(light, dark); fogSig = null; drawFog(); };
   darkMq?.addEventListener?.("change", onTheme);
 
   // ---------- Fog of war ----------
   // A canvas over the map canvas (under the markers): grey haze, with the explored corridors cut out
   // (destination-out), soft at the edge. Redrawn on MapLibre's render event when the camera or the
   // explored area changed, and when the area changes; never on a timer of its own.
+  // The haze is a cloud texture (value noise, made once; tinted again only when the mood changes),
+  // fixed to the ground as the map pans, its alpha between pal.hazeLow and 1 of the haze's
+  const NOISE = 128, noise = cloudNoise(NOISE);
+  let hazeTile = null, hazeTileKey = null;
+  function hazePattern() {
+    const key = pal.haze + "|" + pal.hazeLow;
+    if (key !== hazeTileKey) {
+      hazeTileKey = key;
+      const [r, g, b] = parseColour(pal.haze), t = document.createElement("canvas"); t.width = t.height = NOISE;
+      const x = t.getContext("2d"), img = x.createImageData(NOISE, NOISE), lo = pal.hazeLow;
+      for (let i = 0; i < noise.length; i++) { const k = i * 4; img.data[k] = r; img.data[k + 1] = g; img.data[k + 2] = b; img.data[k + 3] = Math.round(255 * (lo + (1 - lo) * noise[i])); }
+      x.putImageData(img, 0, 0);
+      hazeTile = fx.createPattern(t, "repeat");
+    }
+    return hazeTile;
+  }
   const fog = document.createElement("canvas");
   fog.className = "jakt-fog"; fog.setAttribute("aria-hidden", "true");
   // Above the fog: the route ahead of the ride (it leads into unexplored land, so it must not be hazed).
   // Coins, chests and the ride's markers are HTML markers, above both.
   const top = document.createElement("canvas");
   top.className = "jakt-fog jakt-top"; top.setAttribute("aria-hidden", "true");
-  map.getCanvas().after(fog, top);
+  // Rain and snow (precip.js), over the fog and under the markers
+  const rain = document.createElement("canvas");
+  rain.className = "jakt-fog jakt-rain"; rain.setAttribute("aria-hidden", "true");
+  map.getCanvas().after(fog, top, rain);
+  const precip = createPrecip(rain, el);
   const fx = fog.getContext("2d"), tx = top.getContext("2d");
   let ahead = null;   // [[lat, lon], …] or null
   let explore = { lines: [], dots: [] }, extra = { lines: [], dots: [] }, fogVersion = 0, fogSig = null;
   const stats = { draws: 0, ms: 0, lastMs: 0, points: 0 };
+  // The other buses' trails (trails.js trailFeatures) on the top canvas, above the fog: the life the ride
+  // passes shows in unexplored land too. Brighter at night; a dark edge by day so the pale colours read.
+  let trails = null, trailHeads = [];
+  function drawTrails(project, tpr) {
+    trailHeads = [];
+    if (!trails?.heads.features.length) return;
+    const g = lights.glow, edge = Math.max(0, 0.55 - light.night * 0.55), segs = trails.segs.features.map(f => {
+      const [a, b] = f.geometry.coordinates;
+      return { p: project(a[1], a[0]), q: project(b[1], b[0]), a: f.properties.a, c: f.properties.c };
+    });
+    tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.lineCap = "round";
+    for (const [w, k, colour] of [[4.5, edge, "#1d2a33"], [11, 0.16 * g, null], [6.5, 0.3 * g, null], [2.5, g, null]]) {   // edge, glow (two soft passes), core
+      if (k <= 0) continue;
+      tx.lineWidth = w;
+      for (const s of segs) { tx.globalAlpha = Math.min(1, s.a * k); tx.strokeStyle = colour || s.c; tx.beginPath(); tx.moveTo(s.p[0], s.p[1]); tx.lineTo(s.q[0], s.q[1]); tx.stroke(); }
+    }
+    for (const f of trails.heads.features) {
+      const [lo, la] = f.geometry.coordinates, [x, y] = project(la, lo), c = f.properties.c;
+      trailHeads.push({ x, y, f });
+      const halo = tx.createRadialGradient(x, y, 0, x, y, 13);
+      halo.addColorStop(0, c); halo.addColorStop(1, "rgba(0,0,0,0)");
+      tx.globalAlpha = 0.6 * g; tx.fillStyle = halo; tx.beginPath(); tx.arc(x, y, 13, 0, 2 * Math.PI); tx.fill();
+      tx.globalAlpha = 1; tx.fillStyle = c; tx.beginPath(); tx.arc(x, y, 4.5, 0, 2 * Math.PI); tx.fill();
+      if (edge > 0) { tx.globalAlpha = Math.min(1, edge * 1.4); tx.lineWidth = 1.5; tx.strokeStyle = "#1d2a33"; tx.stroke(); }
+    }
+    tx.globalAlpha = 1;
+  }
+  // Tapping a trail's head (the canvas lets taps through to the map): «Linje 3 mot Sentrum»
+  const headAt = pt => trailHeads.find(h => (h.x - pt.x) ** 2 + (h.y - pt.y) ** 2 <= 16 * 16);
+  map.on("click", e => {
+    const h = headAt(e.point); if (!h) return;
+    popup([...h.f.geometry.coordinates], `<b>Linje ${esc(h.f.properties.line)}</b>${h.f.properties.dest ? ` mot ${esc(h.f.properties.dest)}` : ""}`);
+  });
   function radiusRows(W, H) {
     // metres per CSS px down the screen (a pitched map shows more metres per px towards the top):
     // geometric mean of the across and the along direction at each of 9 heights
@@ -140,7 +222,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     if (!loaded) return;
     const cv = map.getCanvas(), W = cv.clientWidth, H = cv.clientHeight;
     if (!W || !H) return;
-    const c = map.getCenter(), sig = [c.lng, c.lat, map.getZoom(), map.getBearing(), map.getPitch(), W, H, fogVersion, dark].join();
+    const c = map.getCenter(), sig = [c.lng, c.lat, map.getZoom(), map.getBearing(), map.getPitch(), W, H, fogVersion, dark, light.key].join();
     if (sig === fogSig) return;
     fogSig = sig;
     // Mercator → screen with the camera's pixel matrix (what map.project does, minus its object
@@ -156,6 +238,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     const tw = cv.width, th = cv.height, tpr = tw / W;
     if (top.width !== tw || top.height !== th) { top.width = tw; top.height = th; top.style.width = W + "px"; top.style.height = H + "px"; }
     tx.setTransform(1, 0, 0, 1, 0, 0); tx.clearRect(0, 0, tw, th);
+    drawTrails(project, tpr);
     if (ahead?.length >= 2) {
       tx.setTransform(tpr, 0, 0, tpr, 0, 0);
       tx.beginPath(); for (const [la, lo] of ahead) { const p = project(la, lo); tx.lineTo(p[0], p[1]); }
@@ -169,7 +252,10 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     fx.globalCompositeOperation = "source-over"; fx.globalAlpha = 1;
     fx.clearRect(0, 0, fog.width, fog.height);
     if (map.getZoom() + 1 < FOG_MIN_ZOOM) { stats.draws++; return; }   // zoomed far out: no fog
-    fx.fillStyle = (dark ? PALETTE.dark : PALETTE.light).haze; fx.fillRect(0, 0, fog.width, fog.height);
+    const pat = hazePattern(), ws0 = tr?.worldSize || 512, S = 2 * NOISE;   // one tile = 256 fog px = 512 CSS px
+    const ox = -((c.lng + 180) / 360 * ws0) * pr + fw / 2, oy = -((0.5 - Math.log(Math.tan(Math.PI / 4 + c.lat * D / 2)) / (2 * Math.PI)) * ws0) * pr + fh / 2;
+    try { pat.setTransform(new DOMMatrix([2, 0, 0, 2, ((ox % S) + S) % S, ((oy % S) + S) % S])); } catch {}
+    fx.globalAlpha = parseColour(pal.haze)[3]; fx.fillStyle = pat; fx.fillRect(0, 0, fog.width, fog.height); fx.globalAlpha = 1;
     fx.setTransform(pr, 0, 0, pr, 0, 0);
     fx.globalCompositeOperation = "destination-out";
     const rows = radiusRows(W, H);
@@ -188,7 +274,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       for (let i = 0; i < bk.dots.length; i += 2) { p.moveTo(bk.dots[i], bk.dots[i + 1]); p.lineTo(bk.dots[i] + 0.01, bk.dots[i + 1]); }   // a round cap = a disc
       return { r: bk.r, p };
     });
-    for (const [k, a] of [[1.35, 0.3], [1.15, 0.5], [1, 1]]) {   // soft edge: wider, fainter passes first (and the upscaling)
+    for (const [k, a] of [[1.7, 0.12], [1.4, 0.25], [1.18, 0.45], [1, 1]]) {   // a feathered edge: wider, fainter passes first (and the upscaling)
       fx.globalAlpha = a;
       for (const { r, p } of paths) { fx.lineWidth = 2 * r * k; fx.stroke(p); }
     }
@@ -275,7 +361,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
       if (!b) { busMarker?.remove(); busMarker = null; busKey = null; return; }
       if (!busMarker) busMarker = marker("").setLngLat([b.lon, b.lat]).addTo(map);
       const key = [o.line, o.colour, b.bearing, o.withMe].join("|");
-      if (key !== busKey) { busMarker.getElement().innerHTML = busHtml(b, o); busKey = key; busBearing = b.bearing; busTurn(); }
+      if (key !== busKey) { busMarker.getElement().innerHTML = litBusHtml(b, o); busKey = key; busBearing = b.bearing; busTurn(); }
       busMarker.setLngLat([b.lon, b.lat]);
     },
     setRideLines({ ahead: aheadPts, ridden, colour, casing }) {
@@ -327,6 +413,22 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     },
     setCoins(features) { coinData = features; placeCoins(); },
     setLandmarks(features) { setData("landmarks", { type: "FeatureCollection", features }); },
-    destroy() { clearTimeout(timer); clearTimeout(lostTimer); clearTimeout(bounceTimer); failed = true; darkMq?.removeEventListener?.("change", onTheme); north?.remove(); el.classList.remove("bounce-a", "bounce-b"); try { map.remove(); } catch {} }
+    // The other buses' trails (trails.js trailFeatures), or null to clear them
+    setTrails(t) { if (!t && !trails) return; trails = t?.heads.features.length ? t : null; fogVersion++; drawFog(); },
+    // The mood: light (ambience.js lightOf) and lights (lightsOf). Repaints only when the light step
+    // changes; the bus's beam and the trails' glow follow through CSS variables and paint.
+    setAmbience(l, ls) {
+      if (ls.precip !== lights.precip || ls.snow !== lights.snow || l.night !== light.night) precip.set(ls.precip, ls.snow, l.night); else precip.check();
+      const changed = l.key !== light.key || ls.beam !== lights.beam || ls.glow !== lights.glow;
+      light = l; lights = ls;
+      if (!changed) return;
+      el.style.setProperty("--beam", ls.beam); el.style.setProperty("--night", l.night);
+      el.dataset.mood = l.night >= 0.7 ? "night" : l.dusk >= 0.4 || l.night > 0 ? "dusk" : "day";
+      if (loaded) restyle(); else pal = moodPalette(light, dark);
+      fogSig = null; drawFog(); map.triggerRepaint();
+    },
+    ambience: () => ({ light, lights, palette: pal, precip: precip.stats, raining: precip.running }),   // for tests
+    trailHeads: () => trailHeads.map(h => ({ x: h.x, y: h.y, line: h.f.properties.line })),               // for tests
+    destroy() { precip.destroy(); clearTimeout(timer); clearTimeout(lostTimer); clearTimeout(bounceTimer); failed = true; darkMq?.removeEventListener?.("change", onTheme); north?.remove(); el.classList.remove("bounce-a", "bounce-b"); try { map.remove(); } catch {} }
   };
 }

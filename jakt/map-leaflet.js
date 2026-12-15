@@ -33,6 +33,7 @@ export function createLeafletMap(el, { centre, zoom }) {
 
   return {
     kind: "leaflet",
+    setTrails() {}, setAmbience() {},   // the plain map stays plain: no trails, no mood
     on(_, fn) { listeners.push(fn); },
     getZoom: () => map.getZoom(),
     setView: (p, z) => auto(() => map.setView([p.lat, p.lon], z, { animate: false })),

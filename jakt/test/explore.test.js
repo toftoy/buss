@@ -189,4 +189,8 @@ test("fogStrokes: lines and stops in view become strokes grouped by radius; far 
   // pitched: fewer px per metre towards the top of the screen (smaller y) gives thinner strokes there
   const pitched = fogStrokes(lines.slice(0, 1), [], project, (y, m) => m / (10 + Math.max(0, -y) / 20), view);
   assert.ok(pitched.buckets.length >= 2, "radius varies along the line");
+  // the margin covers ~1 km plus the widest feather pass (1.7 × a 200 m corridor): a stop 1.3 km beyond
+  // the top edge still reaches in, one 2 km beyond does not
+  const edge = fogStrokes([], [{ lat: 60.42 + 0.0117, lon: 5.33 }, { lat: 60.42 + 0.018, lon: 5.33 }], project, (y, m) => m / 10, view);
+  assert.equal(edge.points, 1);
 });
