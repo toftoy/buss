@@ -7,13 +7,14 @@ import { PALETTE, labelContrastUnderHaze } from "./gamestyle.js";
 // warm lit 3D buildings, sodium-orange street glow along the road casings, light labels
 export const NIGHT = {
   background: "#141b26", forest: "#16301f", park: "#1d3d29", water: "#0c2442", ice: "#7d8fa1", sand: "#3d3626", residential: "#19202c",
-  building: "#262732", building3d: "#6a5334", motorway: "#e0782c", primary: "#c88a3c", secondary: "#9a7d45", minor: "#3d3f4a", casing: "#5e4524",
-  text: "#e9edf3", halo: "#0a0e15", haze: "rgba(7,12,26,0.62)"
+  building: "#262732", building3d: "#5c4a3a", motorway: "#e0782c", primary: "#c88a3c", secondary: "#9a7d45", minor: "#3d3f4a", casing: "#5e4524",
+  path: "#2c3140", plaza: "#171e2b", rail: "#59607a", transit: "#a24a6a",
+  text: "#e9edf3", minorText: "#b9c0cc", halo: "#0a0e15", haze: "rgba(7,12,26,0.62)"
 };
 const DUSK_WARM = "#f0a05a";          // golden hour / dusk light over the land
 const DUSK_HAZE = [196, 170, 184];    // the fog at dusk: a mauve mist
 const SHEEN = "#8ea7bd";              // wet streets: a cool sheen on the roads
-const LAND = ["background", "forest", "park", "water", "ice", "sand", "residential", "building", "building3d"];
+const LAND = ["background", "forest", "park", "water", "ice", "sand", "residential", "building", "building3d", "path", "plaza", "rail", "transit"];
 const ROADS = ["motorway", "primary", "secondary", "minor", "casing"];
 
 // ---------- Colours ----------
@@ -77,6 +78,7 @@ export function moodPalette(light, dark = false) {
   // labels: the day's or the night's text and halo, whichever reads better on the land
   const pair = [[base.text, base.halo], [NIGHT.text, NIGHT.halo]].sort((x, y) => contrast(y[0], c.background) - contrast(x[0], c.background))[0];
   [c.text, c.halo] = pair;
+  c.minorText = pair[0] === base.text ? base.minorText : NIGHT.minorText;
   c.haze = rgba(hazeOf(light, base, c, dark));
   c.hazeLow = hazeLowOf(light);
   return c;

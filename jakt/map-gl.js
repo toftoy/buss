@@ -2,7 +2,7 @@
 // palette (gamestyle.js), tilted, with low 3D houses. Unexplored land lies under a grey haze; what the
 // player has ridden is cleared (fog of war, drawn on a canvas over the map, only when the map draws).
 // Stops are coins, today's treasures bouncing chests. Same interface as map-leaflet.js.
-import { restyleOps, COIN_MINZOOM } from "./gamestyle.js";
+import { restyleOps, COIN_MINZOOM, LIGHT } from "./gamestyle.js";
 import { fogStrokes } from "./explore.js";
 import { moodPalette, parseColour } from "./ambience.js";
 import { createPrecip } from "./precip.js";
@@ -102,9 +102,10 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
   function restyle() {
     pal = moodPalette(light, dark);
     for (const o of restyleOps(map.getStyle().layers, dark, pal)) {
-      try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else if (o.kind === "zoom") { const l = map.getLayer(o.id); map.setLayerZoomRange(o.id, l?.minzoom ?? 0, o.max); } else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
+      try { if (o.kind === "layout") map.setLayoutProperty(o.id, o.prop, o.value); else if (o.kind === "zoom") { const l = map.getLayer(o.id); map.setLayerZoomRange(o.id, o.min ?? l?.minzoom ?? 0, o.max ?? l?.maxzoom ?? 24); } else map.setPaintProperty(o.id, o.prop, o.value); } catch {}
     }
     if (map.getLayer("stretches")) map.setPaintProperty("stretches", "line-color", accent());
+    try { map.setLight(LIGHT); } catch {}
   }
   // At style load, before any tile is drawn: the unpainted liberty style never shows
   map.on("style.load", () => {
