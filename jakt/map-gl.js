@@ -407,7 +407,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
         x.globalCompositeOperation = "source-over"; x.globalAlpha = 1;
       };
       clearOut(fx, pr);
-      if (trails) {   // the same cut out of an opaque mask in memory, read back once: how deep in the fog each trail point lies
+      if (trails?.heads.features.length) {   // the same cut out of an opaque mask in memory, read back once: how deep in the fog each trail point lies
         mx.setTransform(1, 0, 0, 1, 0, 0); mx.globalCompositeOperation = "source-over"; mx.globalAlpha = 1;
         const q = pr / 2, mw = Math.ceil(W * q), mh = Math.ceil(H * q);   // coarser still: a quarter of the fog's pixels
         if (mask.width !== mw || mask.height !== mh) { mask.width = mw; mask.height = mh; }
@@ -424,7 +424,7 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     tx.setTransform(1, 0, 0, 1, 0, 0); tx.clearRect(0, 0, tw, th);
     const box = drawTrails(project, tpr, fogOf);
     if (fogOf && box) {   // the fog's mask taken out of the trails (only around them): ghosts in the fog, in full where it is clear
-      const m = 40, x0 = Math.max(0, box[0] - m), y0 = Math.max(0, box[1] - m), x1 = Math.min(W, box[2] + m), y1 = Math.min(H, box[3] + m);
+      const m = 50, x0 = Math.max(0, box[0] - m), y0 = Math.max(0, box[1] - m), x1 = Math.min(W, box[2] + m), y1 = Math.min(H, box[3] + m);
       if (x1 > x0 && y1 > y0) {
         const q = mask.width / W;
         tx.setTransform(tpr, 0, 0, tpr, 0, 0); tx.globalCompositeOperation = "destination-out"; tx.globalAlpha = light.fog ? 0.9 : GHOST;
