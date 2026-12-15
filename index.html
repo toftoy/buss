@@ -2734,9 +2734,9 @@ function renderFollow(now) {
   const v = followBus();
   busKey = v ? keyOf(v) : null;
   if (v) follow.code = v.line?.publicCode ?? follow.code;
-  const code = follow.code ?? "?";
+  const code = follow.code;
   const head = (title, state) => `<header>
-      <div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>
+      ${code != null ? `<div class="badge" style="--c:${colorFor(code)}">${esc(code)}</div>` : "<div></div>"}
       <div style="min-width:0"><h2 id="bwTitle">${esc(title)}</h2>${state ? `<div class="state ${state.cls}">${esc(state.text)}</div>` : ""}</div>
       <button class="x" aria-label="Avslutt følging og vis alle busser" title="Avslutt følging">×</button>
     </header>`;
