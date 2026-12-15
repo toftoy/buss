@@ -37,14 +37,14 @@ export function nearTunnel(p, list) {
 }
 
 // Rail tunnels, for rides on Bybanen, trikk or T-bane: from OpenStreetMap per grid cell (cached a week,
-// see fetchRailTunnels), else this rough hand-made list along Bybanen's route (Bergen only).
+// see fetchRailTunnels), plus this rough hand-made list along Bybanen's route (Bergen only).
 export const RAIL_FALLBACK = [
   { name: "Kristianborgtunnelen", pts: [[60.36, 5.351], [60.3591, 5.3532], [60.3593, 5.3562], [60.3587, 5.3589], [60.3573, 5.3589]] },
   { name: "Nattlandsfjellet", pts: [[60.3447, 5.3527], [60.3426, 5.3527], [60.3406, 5.3523], [60.3389, 5.3502], [60.3374, 5.3474]] },
   { name: "Fyllingsdalstunnelen", pts: [[60.3488, 5.2888], [60.3471, 5.2961], [60.3474, 5.3014], [60.3488, 5.3062], [60.3503, 5.311], [60.3518, 5.3158],
     [60.3533, 5.3205], [60.3548, 5.3253], [60.3562, 5.3301], [60.3577, 5.3349]] }
 ];
+// Both together: OSM may lack a tunnel, and the hand-made one only adds a margin where Bybanen runs
 export function railTunnelList(cached, codespace) {
-  if (Array.isArray(cached) && cached.length) return cached;
-  return codespace === "SKY" ? RAIL_FALLBACK : [];
+  return [...(Array.isArray(cached) ? cached : []), ...(codespace === "SKY" ? RAIL_FALLBACK : [])];
 }

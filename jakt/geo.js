@@ -35,15 +35,18 @@ export function cumulative(xy) {
   return cum;
 }
 // Nearest point on the polyline: { d: metres along, dist: metres off, seg: segment index }
-// xy must have been made with the same origin o
-export function project(p, xy, cum, o = BERGEN_ORIGIN) {
+// xy must have been made with the same origin o. `minD`, `maxD`: only the part between them (a route that
+// loops back past itself: the fix belongs to the pass the rider is on)
+export function project(p, xy, cum, o = BERGEN_ORIGIN, minD = -Infinity, maxD = Infinity) {
   const [px, py] = toXY(p, o);
   let best = { d: 0, dist: Infinity, seg: 0 };
   for (let i = 0; i < xy.length - 1; i++) {
+    if (cum[i + 1] < minD || cum[i] > maxD) continue;
     const [ax, ay] = xy[i], [bx, by] = xy[i + 1], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
-    const t = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
+    const L = Math.sqrt(L2), t0 = L ? Math.max(0, (minD - cum[i]) / L) : 0, t1 = L ? Math.min(1, (maxD - cum[i]) / L) : 0;
+    const t = L2 ? Math.max(t0, Math.min(t1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
     const d = Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
-    if (d < best.dist) best = { d: cum[i] + Math.sqrt(L2) * t, dist: d, seg: i };
+    if (d < best.dist) best = { d: cum[i] + L * t, dist: d, seg: i };
   }
   return best;
 }

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RAIL, railName, railColour, whenText, departureText, groupDepartures, pickPattern, startRailRide, stepRailRide, railConfirmProgress, BYBANEN_RED } from "../rail.js";
+import { RAIL, railName, railColour, whenText, departureText, groupDepartures, pickPattern, startRailRide, stepRailRide, railConfirmProgress, departureCache, BYBANEN_RED } from "../rail.js";
+import { dist } from "../geo.js";
 import { parsePatterns, parseRailDepartures, parseRailTunnels } from "../data.js";
 import { summarize, fitPattern, endRide } from "../ride.js";
 import { applyRide, emptyState } from "../game.js";
@@ -16,11 +17,11 @@ const dep = (extra = {}) => ({ sj: "SKY:ServiceJourney:1", line: "1", lineRef: "
 const M = 1 / 111195;   // degrees latitude per metre
 
 // Ride along: one fix per 10 s, `mps` metres per second, from `lat0`; returns the ride and the events
-function go(ride, steps, { t0 = 0, lat0 = 60.39, mps = 5.5, lon = 5.3301, good = () => true, me } = {}) {
-  const events = [], pattern = pickPattern(patterns, ride);
+function go(ride, steps, { t0 = 0, lat0 = 60.39, mps = 5.5, lon = 5.3301, good = () => true, me, acc = 10, fixAt = t => t, pats = patterns } = {}) {
+  const events = [], pattern = pickPattern(pats, ride);
   for (let i = 0; i < steps; i++) {
     const t = t0 + i * 10000, lat = lat0 + i * 10 * mps * M;
-    const r = stepRailRide(ride, { now: t, me: me ? me(i, lat) : { lat, lon }, good: good(i), pattern });
+    const r = stepRailRide(ride, { now: t, me: me ? me(i, lat) : { lat, lon }, fixAt: fixAt(t, i), acc, good: good(i), pattern });
     ride = r.ride; events.push(r.event);
   }
   return { ride, events };
@@ -122,7 +123,7 @@ test("off the route: three good fixes over 150 m away end the ride; coarse fixes
 test("the wrong way: never confirms, and 300 m back along the route are misses that end the ride", () => {
   const { ride, events } = go(startRailRide(dep(), 0), 12, { lat0: 60.404, mps: -6 });   // south on the northbound pattern
   assert.ok(!events.includes("confirmed"));
-  assert.deepEqual(events.filter(e => e === "miss" || e === "ended"), ["miss", "miss", "ended"]);
+  assert.deepEqual(events.filter(e => e === "wrongway" || e === "ended"), ["wrongway", "wrongway", "ended"]);
   assert.equal(ride.state, "ended"); assert.equal(ride.endReason, "left");
   // a confirmed ride that turns back is left too
   let r = go(startRailRide(dep(), 0), 10);
@@ -145,7 +146,9 @@ test("a tunnel: no fix for a minute, then one far along the route — no miss, a
 
 test("ends at the terminus; the summary scores like a bus ride and earns «Skinner»", () => {
   const { ride, events } = go(startRailRide(dep(), 0), 60, { mps: 8 });
-  assert.equal(events.at(-1) === "ended" || ride.state === "ended", true);
+  const end = events.indexOf("ended");
+  assert.ok(end > 20 && end < 30, `ended at step ${end}`);   // ~1850–2000 m at 80 m a step
+  assert.equal(ride.state, "ended");
   assert.equal(ride.endReason, "terminus");
   const s = summarize(ride, patterns, fitPattern(ride.samples, patterns));
   assert.deepEqual(s.stops.map(x => x.id), ["S0", "S1", "S2", "S3", "S4"]);
@@ -177,9 +180,93 @@ test("rail tunnels: parsed from Overpass ways; the cached list wins, else Bybane
   const list = parseRailTunnels({ elements: [{ type: "way", id: 1, tags: { name: "Fyllingsdalstunnelen" }, geometry: [{ lat: 60.35, lon: 5.3 }, { lat: 60.355, lon: 5.32 }] },
     { type: "node", id: 2, lat: 1, lon: 2 }, { type: "way", id: 3, geometry: [{ lat: 1, lon: 1 }] }] });
   assert.deepEqual(list, [{ name: "Fyllingsdalstunnelen", pts: [[60.35, 5.3], [60.355, 5.32]] }]);
-  assert.deepEqual(railTunnelList(list, "SKY"), list);
+  assert.deepEqual(railTunnelList(list, "SKY").slice(0, 1), list);   // OSM's, and Bybanen's hand-made ones with them
+  assert.ok(railTunnelList(list, "SKY").length >= 4);
   assert.ok(railTunnelList([], "SKY").length >= 3);
   assert.deepEqual(railTunnelList(null, "RUT"), []);
   assert.equal(nearTunnel({ lat: 60.3533, lon: 5.3205 }, railTunnelList(null, "SKY")), true);   // inside Løvstakken, on line 2
   assert.equal(nearTunnel({ lat: 60.3920, lon: 5.3240 }, railTunnelList(null, "SKY")), false);  // Byparken
+});
+
+const distPts = ev => ev.filter(e => e.type === "distance").reduce((a, e) => a + e.points, 0);
+test("standing still with ±25 m of GPS jitter along the route for 5 min earns no distance (review 1)", () => {
+  let { ride } = go(startRailRide(dep(), 0), 8);   // confirmed
+  const before = summarize(endRide(ride, 80000, "manual"), patterns);
+  const at = 60.39 + ride.lastD * M;
+  ({ ride } = go(ride, 30, { t0: 80000, me: i => ({ lat: at + (i % 2 ? 25 : -25) * M, lon: 5.3301 }) }));
+  const after = summarize(endRide(ride, 380000, "manual"), patterns);
+  assert.equal(ride.state, "confirmed");
+  assert.ok(distPts(applyRide(emptyState(), after).events) - distPts(applyRide(emptyState(), before).events) <= 1,
+    "jitter adds no distance points");
+});
+
+test("the same fix repeated while the tram moves adds no samples and no queue (review 2)", () => {
+  let { ride } = go(startRailRide(dep(), 0), 8);
+  const n = ride.samples.length;
+  // the phone stops delivering fixes: the last one is repeated for a minute
+  ({ ride } = go(ride, 6, { t0: 80000, mps: 0, lat0: 60.39 + 440 * M, fixAt: () => 70000 }));
+  assert.equal(ride.samples.length, n);
+  ({ ride } = go(ride, 3, { t0: 140000, lat0: 60.39 + 1000 * M }));
+  const ev = applyRide(emptyState(), summarize(endRide(ride, 170000, "manual"), patterns)).events;
+  assert.ok(!ev.some(e => e.type === "queue"), JSON.stringify(ev.filter(e => e.type === "queue")));
+  // and a repeated fix far off the route is not three misses
+  let r = go(ride, 4, { t0: 170000, me: () => ({ lat: 60.4, lon: 5.34 }), fixAt: () => 175000 });
+  assert.deepEqual(r.events, ["miss", null, null, null]);
+});
+
+test("poor fixes: a coarse one off the line is skipped without restarting the run; a glitch jump never confirms (review 5)", () => {
+  const off = (i, lat) => ({ lat, lon: i === 3 ? 5.3315 : 5.3301 });   // one fix ~80 m off (60 m + half of 50 m accuracy is 85 m)
+  const { events } = go(startRailRide(dep(), 0), 9, { me: off, acc: 50 });
+  assert.equal(events.indexOf("confirmed"), 6);
+  // two fixes 4 s apart, 330 m along: 82 m/s
+  let ride = startRailRide(dep(), 0); const pattern = pickPattern(patterns, ride);
+  ride = stepRailRide(ride, { now: 0, fixAt: 0, me: { lat: 60.39, lon: 5.33 }, pattern }).ride;
+  const r = stepRailRide(ride, { now: 4000, fixAt: 4000, me: { lat: 60.39 + 330 * M, lon: 5.33 }, pattern });
+  assert.equal(r.event, null); assert.equal(r.ride.state, "pending");
+  assert.equal(r.ride.pend.length, 2);
+  // and one a full kilometre on, 10 s later, is not even taken as on the route ahead
+  assert.equal(stepRailRide(ride, { now: 10000, fixAt: 10000, me: { lat: 60.39 + 1000 * M, lon: 5.33 }, pattern }).ride.state, "pending");
+});
+
+test("T-bane: a fix less accurate than 50 m is never a miss", () => {
+  const metro = dep({ lineRef: "RUT:Line:4", mode: "metro" });
+  const { events } = go(startRailRide(metro, 0), 5, { me: () => ({ lat: 60.39, lon: 5.35 }), acc: 80 });
+  assert.ok(events.every(e => e === "uncertain"));
+});
+
+test("a long gap while the page was hidden is no tunnel passage, unless it began near a tunnel (review 7)", () => {
+  let { ride } = go(startRailRide(dep(), 0), 8);
+  const pattern = pickPattern(patterns, ride), far = { lat: 60.39 + 1600 * M, lon: 5.3301 };
+  assert.equal(stepRailRide(ride, { now: 200000, fixAt: 200000, me: far, hidden: true, pattern }).ride.tunnelPassages, 0);
+  ride = stepRailRide(ride, { now: 90000, fixAt: 90000, me: { lat: 60.39 + 500 * M, lon: 5.3301 }, good: false, tunnel: true, pattern }).ride;
+  assert.equal(stepRailRide(ride, { now: 200000, fixAt: 200000, me: far, hidden: true, pattern }).ride.tunnelPassages, 1);
+});
+
+test("a route that loops back past itself: a fix stays on the pass the rider is on (review 8)", () => {
+  // out 1 km north along 5.33, a turn, back south 30 m east of it
+  const loop = parsePatterns({ data: { line: { publicCode: "1", journeyPatterns: [{ id: "OUT", directionType: "outbound", pointsOnLink: null, serviceJourneys: [{ id: "a" }],
+    quays: [{ id: "A", name: "A", latitude: 60.39, longitude: 5.33, stopPlace: { id: "A", name: "A" } }, { id: "B", name: "B", latitude: 60.39 + 1000 * M, longitude: 5.33, stopPlace: { id: "B", name: "B" } },
+      { id: "C", name: "C", latitude: 60.39 + 1000 * M, longitude: 5.3306, stopPlace: { id: "C", name: "C" } }, { id: "D", name: "D", latitude: 60.39, longitude: 5.3306, stopPlace: { id: "D", name: "D" } }] }] } } });
+  let { ride } = go(startRailRide(dep(), 0), 8, { pats: loop });
+  assert.equal(ride.state, "confirmed");
+  ({ ride } = go(ride, 3, { t0: 80000, lat0: 60.39 + 440 * M, pats: loop, lon: 5.3303 }));   // between both passes
+  assert.ok(ride.lastD < 600, String(ride.lastD));   // on the way out, not on the way back (~1500 m)
+});
+
+test("once confirmed, the active ride keeps no confirmation window", () => {
+  const { ride } = go(startRailRide(dep(), 0), 8);
+  assert.equal(ride.state, "confirmed"); assert.equal("pend" in ride, false);
+});
+
+test("departures: one fetch at a time, kept a minute unless the player moved over 100 m, failures not kept (review 6)", async () => {
+  let calls = 0, fail = false;
+  const get = departureCache(async me => { calls++; await null; if (fail) throw new Error("503"); return [me.lat]; }, dist);
+  const a = { lat: 60.39, lon: 5.33 }, near = { lat: 60.3905, lon: 5.33 }, far = { lat: 60.392, lon: 5.33 };
+  const [x, y] = await Promise.all([get(a, 0), get(a, 0)]);
+  assert.equal(calls, 1); assert.deepEqual(x, y);
+  await get(near, 30000); assert.equal(calls, 1);                 // 55 m: the same list
+  await get(far, 40000); assert.equal(calls, 2);                  // 220 m: fetched again
+  await get(far, 101000); assert.equal(calls, 3);                 // a minute later
+  fail = true; assert.deepEqual(await get(a, 200000), []); assert.equal(calls, 4);
+  fail = false; await get(a, 201000); assert.equal(calls, 5);     // the failure was not kept
 });
