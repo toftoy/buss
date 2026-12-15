@@ -81,6 +81,10 @@ test("confirms after 300 m along the route at tram speed; the confirming stretch
   assert.equal(ride.state, "confirmed");
   assert.equal(ride.samples.length, 2 + 2);   // the start of the run, the confirming fix, then one per poll
   assert.ok(Math.abs(ride.samples[0].lon - 5.33) < 1e-6, "samples lie on the route, not on the raw fix");
+  // the boarding stop (Stopp 0) counts though the first fix came 55 m past it; another stop's departure does not pull the start back
+  assert.equal(summarize(endRide(ride, 90000, "manual"), patterns).stops[0].id, "S0");
+  const late = go(startRailRide(dep({ stopId: "S9" }), 0), 9, { lat0: 60.3905 }).ride;
+  assert.equal(summarize(endRide(late, 90000, "manual"), patterns).stops[0].id, "S1");
   assert.equal(ride.samples[0].t, 0);
   const p = railConfirmProgress(go(startRailRide(dep(), 0), 4).ride);
   assert.equal(p.mOf, 300); assert.ok(p.m > 150 && p.m < 300, JSON.stringify(p));

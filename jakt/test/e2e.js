@@ -252,21 +252,114 @@ t("page: area follows the first GPS fix; stops are fetched around the player; ma
 });
 async function expectSoon(ok, ms = 5000) { const end = Date.now() + ms; while (!(await ok())) { if (Date.now() > end) throw new Error("timed out"); await new Promise(r => setTimeout(r, 50)); } }
 
-t("page: in Oslo (no Ruter positions) the start screen explains it instead of a check-in; a manual area still works", async ({ page, context, url }) => {
+t("page: in Oslo (no Ruter bus positions) the start screen offers rail check-in only; a manual area still works", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 59.91 });
-  const vq = [];
+  const vq = [], nq = [];
   await page.route("**/realtime/v2/vehicles/graphql", r => { vq.push(JSON.parse(r.request().postData()).query); r.fulfill({ json: { data: { vehicles: [] } } }); });
+  await routeDepartures(page, nq, now => [
+    railCall("RUT:ServiceJourney:t4", { id: "RUT:Line:4", publicCode: "4", transportMode: "metro", presentation: { colour: "EC700C" } }, "Vestli", now + 2 * 60000, "RUT:JourneyPattern:4", "inbound"),
+    railCall("RUT:ServiceJourney:t17", { id: "RUT:Line:17", publicCode: "17", transportMode: "tram", presentation: { colour: "0B91EF" } }, "Rikshospitalet", now + 4 * 60000, "RUT:JourneyPattern:17", "outbound")], { name: "Jernbanetorget" });
   await context.setGeolocation({ latitude: 59.9111, longitude: 10.7528 });   // Oslo S
   await page.goto(url + "jakt.html");
-  await page.getByText("Ruter (Oslo) deler ikke bussposisjoner med Entur, så Bussjakt virker ikke her ennå.").waitFor();
+  await page.getByText("Ruter (Oslo) deler ikke bussposisjoner med Entur, så her kan du bare sjekke inn på trikk og T-bane.").waitFor();
   assert.equal(await page.getByRole("button", { name: "Jeg er på bussen" }).count(), 0);
+  await page.getByRole("button", { name: "Jeg er på trikken eller T-banen" }).click();
+  await page.getByText("T-bane 4 mot Vestli · om 2 min").waitFor();
+  await page.getByText("Trikk 17 mot Rikshospitalet · om 4 min").waitFor();
+  assert.equal(vq.length, 0, "no bus positions asked for in Oslo");
+  assert.equal(nq.length, 1);
+  await page.getByRole("button", { name: "Avbryt" }).click();
   await page.selectOption("#region", "BRA");
   await page.getByRole("button", { name: "Jeg er på bussen" }).click();
-  await page.getByText("Fant ingen buss innen 80 m.").waitFor();
+  // no Brakar bus within 80 m; the trams and metros nearby are still listed (fetched at most once a minute)
+  await page.getByText("Hvilken avgang er du på?").waitFor();
   assert.equal(vq.length, 1); assert.match(vq[0], /codespaceId: "BRA"/);
+  assert.equal(nq.length, 1, "departures are fetched at most once a minute");
+  await page.getByRole("button", { name: "Avbryt" }).click();
   await page.selectOption("#region", "auto");
   await page.getByText("Ruter (Oslo) deler ikke").waitFor();
 });
+
+// --- rail without real-time positions (Bybanen): departures from the stop, the phone's own GPS confirms ---
+const railCall = (sj, line, dest, time, jp, dir) => ({ expectedDepartureTime: new Date(time).toISOString(), cancellation: false, destinationDisplay: { frontText: dest },
+  serviceJourney: { id: sj, journeyPattern: { id: jp, directionType: dir }, line } });
+// The `nearest` query answers with these calls at one stop; every request is logged in `log`
+async function routeDepartures(page, log, calls, { name = "Stopp 0", lineJson: lj = null } = {}) {
+  await page.route("**/journey-planner/v3/graphql", async (r, req) => {
+    const body = JSON.parse(r.request().postData());
+    if (body.query.includes("nearest(")) {
+      log.push(body.variables);
+      return r.fulfill({ json: { data: { nearest: { edges: [{ node: { distance: 40, place: { id: "NSR:StopPlace:0", name, estimatedCalls: calls(Date.now()) } } }] } } } });
+    }
+    if (lj && body.query.includes("journeyPatterns")) return r.fulfill({ json: lj });
+    return r.fallback();
+  });
+}
+const bybanen = { id: "SKY:Line:1", publicCode: "1", transportMode: "tram", presentation: { colour: null } };
+const railLineJson = { data: { line: { publicCode: "1", presentation: { colour: null }, journeyPatterns: [
+  { id: "SKY:JourneyPattern:1-OUT", directionType: "outbound", quays: stops, pointsOnLink: null, serviceJourneys: [{ id: "a" }, { id: "b" }] },
+  { id: "SKY:JourneyPattern:1-IN", directionType: "inbound", quays: [...stops].reverse(), pointsOnLink: null, serviceJourneys: [{ id: "c" }, { id: "d" }] }] } } };
+const RAIL_SHOTS = process.env.RAIL_SHOTS;
+const railShot = (page, name) => RAIL_SHOTS ? page.screenshot({ path: `${RAIL_SHOTS}/rail-${name}.png`, animations: "disabled" }) : null;
+
+t("rail: check in on a Bybanen departure, ride with GPS only, confirm, score and end", async ({ page, context, url }) => {
+  const gl = !!RAIL_SHOTS && !!MAPLIBRE_DIR;   // screenshots on the game map; the test itself on the plain one
+  await setupPage({ page, context, url }, { busLat: () => 60.45, gl });
+  const vq = [], nq = [], lq = [];
+  page.on("request", r => { if (r.url().includes("vehicles/graphql")) vq.push(1); if (r.url().includes("journey-planner") && (r.postData() || "").includes("journeyPatterns")) lq.push(1); });
+  await page.route("**/realtime/v2/vehicles/graphql", r => r.fulfill({ json: { data: { vehicles: [] } } }));   // Bybanen sends no positions
+  await routeDepartures(page, nq, now => [
+    railCall("SKY:ServiceJourney:1-a", bybanen, "Stopp 4", now + 60000, "SKY:JourneyPattern:1-OUT", "outbound"),
+    railCall("SKY:ServiceJourney:1-b", bybanen, "Stopp 4", now + 6 * 60000, "SKY:JourneyPattern:1-OUT", "outbound"),
+    railCall("SKY:ServiceJourney:1-c", bybanen, "Stopp 4", now + 11 * 60000, "SKY:JourneyPattern:1-OUT", "outbound"),
+    railCall("SKY:ServiceJourney:1-d", bybanen, "Byparken", now + 3 * 60000, "SKY:JourneyPattern:1-minor", "inbound")], { lineJson: railLineJson });
+  const pos = { lat: 60.3905 };
+  await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301, accuracy: 10 });
+  await page.clock.install();
+  await page.goto(url + "jakt.html?poll=10000");
+  if (gl) await glReady(page);
+  await page.getByRole("button", { name: "Jeg er på bussen" }).click();
+  await page.getByText("Hvilken avgang er du på?").waitFor();
+  // grouped by line and direction, the next two of each
+  assert.deepEqual(await page.locator(".sheet button").allTextContents(),
+    ["Bybanen 1 mot Stopp 4 · om 1 min", "Bybanen 1 mot Stopp 4 · om 6 min", "Bybanen 1 mot Byparken · om 3 min"]);
+  await railShot(page, "checkin");
+  await page.getByText("Bybanen 1 mot Stopp 4 · om 1 min").click();
+  await page.getByText("Bekrefter at du er på Bybanen").waitFor();
+  assert.equal(await page.locator(".hud-dest").textContent(), "Bybanen 1 mot Stopp 4");
+  const step = async (n, dLat = 0.0005) => { for (let i = 0; i < n; i++) { pos.lat += dLat; await context.setGeolocation({ latitude: pos.lat, longitude: 5.3301, accuracy: 10 });
+    await page.waitForFunction(lat => Math.abs(window.__jakt.me()?.lat - lat) < 1e-7, pos.lat); await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); } };
+  await step(3);   // 165 m at 5.5 m/s: not yet
+  await page.getByText(/^Bekrefter … \d+\/300 m langs linja, raskere enn gange$/).waitFor();
+  assert.equal(await page.locator("#livePoints").count(), 0, "no points before confirmation");
+  await railShot(page, "confirming");
+  await step(4);
+  await page.getByText("På Bybanen ✓").waitFor();
+  await step(8);
+  await expectSoon(async () => Number((await page.locator("#livePoints").textContent()).replace("+", "")) > 5);
+  assert.equal(await page.locator(".rbus.rail .b", { hasText: "1" }).count(), 1, "a tram badge on the map");
+  assert.match(await page.locator("#hudNext").textContent(), /Neste stopp: Stopp \d/);
+  await railShot(page, "riding");
+  // a coarse fix far off the line (a tunnel, a cell-tower guess) is no miss
+  await context.setGeolocation({ latitude: pos.lat, longitude: 5.345, accuracy: 900 });
+  await page.waitForFunction(() => window.__jakt.me()?.lon > 5.34);
+  for (let i = 0; i < 4; i++) { await page.clock.runFor(10000); await page.evaluate(() => window.__jakt.poll()); }
+  assert.equal((await page.evaluate(() => window.__jakt.ride())).state, "confirmed");
+  await step(2);
+  await page.getByRole("button", { name: "Gå av" }).click();
+  await page.getByText("Turen er ferdig").waitFor();
+  assert.equal(vq.length, 1, "one vehicle request (the check-in list), none during the rail ride");
+  assert.equal(nq.length, 1, "departures fetched once");
+  assert.equal(lq.length, 1, "the route is fetched once");
+  const [stored] = await page.evaluate(() => window.__jakt.store.listRides());
+  assert.ok(!("path" in stored), "the GPS track is never stored");
+  assert.equal(stored.mode, "tram"); assert.equal(stored.line, "1");
+  assert.deepEqual(stored.stops.map(x => x.name).slice(0, 3), ["Stopp 0", "Stopp 1", "Stopp 2"]);
+  const st = await page.evaluate(() => window.__jakt.state());
+  assert.ok(st.badges.rail, "«Skinner»"); assert.ok(st.xp > 20, String(st.xp));
+  assert.ok(Object.keys(st.segments).every(k => k.startsWith("1:")));
+  await page.getByText("Merke: Skinner").waitFor();
+}, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 
 t("page: today's treasures stay the same when the player crosses a grid cell edge", async ({ page, context, url }) => {
   await setupPage({ page, context, url }, { busLat: () => 60.39 });

@@ -60,7 +60,7 @@ export function pickPattern(patterns, ride) {
 
 export function startRailRide(dep, now) {
   return { id: `${now}-${dep.sj}`, kind: "rail", vehicleId: dep.sj, line: dep.line, lineRef: dep.lineRef, dest: dep.dest, mode: dep.mode,
-    colour: railColour(dep), patternId: dep.patternId || null, direction: dep.direction || "", startedAt: now,
+    colour: railColour(dep), patternId: dep.patternId || null, direction: dep.direction || "", stopId: dep.stopId || null, startedAt: now,
     state: "pending", followMs: 0, followM: 0, misses: 0, lastStepAt: null, tunnelPassages: 0, zen: false, samples: [],
     endedAt: null, endReason: null, pend: [], maxD: null, lastD: null, lastT: null, at: null };
 }
@@ -101,8 +101,10 @@ export function stepRailRide(ride, { now, me, good = true, pattern }) {
       const k = r.pend.find(x => d - x.d >= RAIL.CONFIRM_M && (d - x.d) / Math.max(1, (now - x.t) / 1000) >= RAIL.CONFIRM_MPS);
       r.followM = Math.max(0, d - Math.min(...r.pend.map(x => x.d)));
       if (k) {
-        // the stretch that confirmed the ride counts: it was ridden
-        const from = routePoint(pattern, k.d);
+        // the stretch that confirmed the ride counts: it was ridden. So does the stop the departure was
+        // picked at, when the run began just after it (the first fix comes a poll after boarding).
+        const board = r.stopId && pattern.quays.find(x => x.stopPlaceId === r.stopId);
+        const from = routePoint(pattern, board && k.d >= board.d && k.d - board.d <= RAIL.STOP_M ? board.d : k.d);
         r.state = "confirmed"; event = "confirmed"; r.pend = [];
         r.samples = [{ t: k.t, lat: from.lat, lon: from.lon, zen }, { t: now, lat: at.lat, lon: at.lon, zen }];
       }
