@@ -401,10 +401,28 @@ export function createGlMap(el, { centre, zoom, controls, onFail, canBounce = ()
     }
     for (const [id, c] of coins) if (want.get(id)?.properties.coin !== c.coin) { c.m.remove(); coins.delete(id); }
     for (const [id, f] of want) if (!coins.has(id)) {
-      const { name, coin } = f.properties, m = marker("", `coin ${coin}`, { anchor: "bottom" }).setLngLat(f.geometry.coordinates).addTo(map), e = m.getElement();
+      const { name, coin } = f.properties, m = marker(`<span class="more" aria-hidden="true"></span>`, `coin ${coin}`, { anchor: "bottom" }).setLngLat(f.geometry.coordinates).addTo(map), e = m.getElement();
       e.style.zIndex = String(f.properties.rank); e.dataset.id = id;   // gold over grey
-      pressable(e, `${name}: ${COIN_TEXT[coin]}`, () => popup(f.geometry.coordinates, `<b>${esc(name)}</b><br><span class="muted">${coin === "coin-grey" ? "Ta bussen forbi for å få kortet" : "Kortet er ditt"}</span>`));   // after addTo, which sets its own label
+      pressable(e, `${name}: ${COIN_TEXT[coin]}`, () => e.dataset.more ? map.easeTo({ center: f.geometry.coordinates, zoom: Math.min(map.getZoom() + 1.5, 19), duration: 500 }) : popup(f.geometry.coordinates, `<b>${esc(name)}</b><br><span class="muted">${coin === "coin-grey" ? "Ta bussen forbi for å få kortet" : "Kortet er ditt"}</span>`));   // after addTo, which sets its own label
       coins.set(id, { m, coin });
+    }
+    declutterCoins();
+  }
+  // Signs that would overlap on screen (a station's many quays) fold into one: the gold, then the
+  // lowest id, stays and shows «+N»; pressing it zooms in until they part. Stable while panning.
+  function declutterCoins() {
+    const far = el.classList.contains("coins-far"), gap = far ? 14 : 22;
+    const list = [...coins.entries()].map(([id, c]) => { const q = map.project(c.m.getLngLat()); return { id, c, x: q.x, y: q.y, rank: +c.m.getElement().style.zIndex || 0, more: 0 }; })
+      .sort((a, b) => b.rank - a.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const kept = [];
+    for (const s of list) {
+      const host = kept.find(k => Math.abs(k.x - s.x) < gap && Math.abs(k.y - s.y) < gap);
+      if (host) { host.more++; s.c.m.getElement().classList.add("tucked"); }
+      else { kept.push(s); s.c.m.getElement().classList.remove("tucked"); }
+    }
+    for (const k of kept) {
+      const e = k.c.m.getElement();
+      if (k.more) e.dataset.more = e.firstElementChild.textContent = `+${k.more}`; else delete e.dataset.more;
     }
   }
   const setAhead = pts => { const next = pts?.length >= 2 ? pts : null; if (next || ahead) { ahead = next; fogVersion++; drawFog(); } };

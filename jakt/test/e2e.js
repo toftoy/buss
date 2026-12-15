@@ -678,6 +678,25 @@ async function playRide(page, lat0, lat1, { end = true } = {}) {
   }, [lineJson, lat0, lat1, end]);
 }
 
+t("game map: stop signs that would overlap fold into one with «+N»; pressing it zooms in until they part", async env => {
+  const { page, context } = env;
+  await setupPage(env, { busLat: () => 60.4045, gl: true });
+  await context.setGeolocation({ latitude: 60.3905, longitude: 5.3301 });
+  await page.goto(env.url + "jakt.html?poll=600000");
+  await glReady(page);
+  const f = (id, lat, lon, coin = "coin-grey", rank = 0) => ({ type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { id, name: id, coin, rank } });
+  const set = () => page.evaluate(l => window.__jakt.view().setCoins(l), [f("A", 60.3950, 5.3300), f("B", 60.39503, 5.33004, "coin-common", 2), f("C", 60.39506, 5.32996), f("D", 60.3980, 5.3360)]);
+  await look(page, 60.3955, 5.332, 15); await set();
+  const st = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".coin")].map(e => [e.dataset.id, e.classList.contains("tucked") ? "tucked" : e.dataset.more || "shown"])));
+  assert.deepEqual(await st(), { A: "tucked", B: "+2", C: "tucked", D: "shown" }, "the gold sign stays and counts the two under it");
+  assert.equal(await page.locator('.coin[data-id="B"] .more').textContent(), "+2");
+  await page.locator('.coin[data-id="B"]').click();
+  await settle(page); await set();
+  await expectSoon(async () => (await page.evaluate(() => window.__jakt.view().getZoom())) > 16);
+  await look(page, 60.39503, 5.33, 21); await set();
+  assert.deepEqual(await st(), { A: "shown", B: "shown", C: "shown" }, "zoomed right in they part (D is out of view)");
+});
+
 t("game map: fresh player all fog; rides clear a corridor, coins turn gold, chests open; live ride clears as it goes; idle map does no work", async env => {
   const { page, context } = env;
   await setupPage(env, { busLat: () => 60.4045, gl: true });

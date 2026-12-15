@@ -177,6 +177,11 @@ html.zen .medot.pulse, html.away .medot.pulse { animation: none; }
 .coins-far .coin::after { display: none; }
 .coins-far .coin.coin-grey::before { background-image: none; }   /* and plain: no glyph that small */
 .coins-far .coin.coin-common::before, .coins-far .coin.coin-uncommon::before, .coins-far .coin.coin-rare::before { background: radial-gradient(circle at 35% 30%, #fff3b0, #f1b61a 70%); }
+.coin.tucked { display: none; }   /* folded into a neighbouring sign (map-gl.js declutterCoins) */
+.coin[data-more] > .more { display: block; }
+.coin > .more { display: none; position: absolute; left: 15px; top: -7px; z-index: 2; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px;
+  background: #fff; color: #334155; font: 700 10px/16px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 3px rgba(15, 23, 42, .35); pointer-events: none; }
+.coins-far .coin > .more { top: 6px; left: 12px; transform: scale(.85); }
 .coin:focus-visible, .chest:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
 .chest .ch-b { display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
 .chest svg { display: block; width: 100%; height: 100%; }
