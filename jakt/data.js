@@ -107,3 +107,43 @@ export async function fetchStopLineCounts(ids, fetchImpl = fetch) {
   const q = `query($ids: [String]!) { stopPlaces(ids: $ids) { id quays { lines { id } } } }`;
   return parseStopLineCounts(await gql(JOURNEY_URL, q, { ids }, fetchImpl));
 }
+
+// Departures from tram and metro stops near the player (rail without real-time positions): one request,
+// only when the player taps to check in. From PAST_MS ago, so the one just boarded is still there.
+export function parseRailDepartures(json) {
+  const out = [];
+  for (const e of json?.data?.nearest?.edges || []) {
+    const s = e?.node?.place;
+    for (const c of s?.estimatedCalls || []) {
+      const sj = c?.serviceJourney, line = sj?.line, time = Date.parse(c?.expectedDepartureTime);
+      if (!sj?.id || !line?.id || !line.publicCode || !Number.isFinite(time) || c.cancellation) continue;
+      if (line.transportMode !== "tram" && line.transportMode !== "metro") continue;
+      const colour = /^[0-9a-f]{6}$/i.test(line.presentation?.colour || "") ? "#" + line.presentation.colour : null;
+      out.push({ sj: sj.id, line: line.publicCode, lineRef: line.id, mode: line.transportMode, colour, dest: c.destinationDisplay?.frontText || "",
+        patternId: sj.journeyPattern?.id || null, direction: sj.journeyPattern?.directionType || "", stopId: s.id, stopName: s.name,
+        distance: Number(e.node.distance) || 0, time });
+    }
+  }
+  return out;
+}
+export async function fetchRailDepartures(me, { now = Date.now(), maxM = 150, pastMs = 180000 } = {}, fetchImpl = fetch) {
+  const q = `query($lat: Float!, $lon: Float!, $max: Float!, $start: DateTime) { nearest(latitude: $lat, longitude: $lon, maximumDistance: $max,
+    filterByPlaceTypes: [stopPlace], filterByModes: [tram, metro], first: 6) { edges { node { distance place { ... on StopPlace { id name
+    estimatedCalls(startTime: $start, timeRange: 3600, numberOfDepartures: 30, arrivalDeparture: departures, whiteListedModes: [tram, metro]) {
+    expectedDepartureTime cancellation destinationDisplay { frontText }
+    serviceJourney { id journeyPattern { id directionType } line { id publicCode transportMode presentation { colour } } } } } } } } } }`;
+  return parseRailDepartures(await gql(JOURNEY_URL, q, { lat: me.lat, lon: me.lon, max: maxM, start: new Date(now - pastMs).toISOString() }, fetchImpl));
+}
+
+// Rail tunnels from OpenStreetMap (tram, light rail, metro), for the area around a rail ride
+export function parseRailTunnels(json) {
+  return (json?.elements || []).filter(e => e.type === "way" && Array.isArray(e.geometry) && e.geometry.length >= 2)
+    .map(e => ({ name: e.tags?.name || e.tags?.["tunnel:name"] || "", pts: e.geometry.map(g => [Math.round(g.lat * 1e5) / 1e5, Math.round(g.lon * 1e5) / 1e5]) }));
+}
+export async function fetchRailTunnels(bbox, fetchImpl = fetch) {
+  const b = `${bbox.minLat},${bbox.minLon},${bbox.maxLat},${bbox.maxLon}`;
+  const q = `[out:json][timeout:30];way["railway"~"^(tram|light_rail|subway)$"]["tunnel"="yes"](${b});out geom;`;
+  const res = await fetchImpl(OVERPASS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return parseRailTunnels(await res.json());
+}
