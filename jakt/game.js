@@ -44,7 +44,8 @@ export const BADGES = {
   "lines-5": "Fem linjer",
   "night": "Nattbuss",
   "streak-7": "Sju dager på rad",
-  "transfers-3": "Tre busser på én tur"
+  "transfers-3": "Tre busser på én tur",
+  "rail": "Skinner"
 };
 export const badgeName = id => BADGES[id] || (id.startsWith("line:") ? `Alle stopp på linje ${id.slice(5)}` : id);
 
@@ -131,6 +132,7 @@ export function applyRide(prev, summary, ctx = {}) {
   earn("first-ride");
   if (summary.tunnelPassages > 0) earn("tunnel");
   if (summary.allZen) earn("zen-ride");
+  if (summary.mode === "tram" || summary.mode === "metro") earn("rail");   // the first ride on Bybanen, trikk or T-bane
   if (Object.keys(state.linesRidden).length >= 5) earn("lines-5");
   const h = osloHour(now); if (h >= 0 && h < 5) earn("night");
   if (state.chain >= 3) earn("transfers-3");

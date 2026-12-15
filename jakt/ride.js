@@ -114,6 +114,7 @@ export function fitPattern(samples, patterns, proj = (s, p) => project(s, p.xy, 
 // `fit` can be passed in when the caller already has it (the live score reuses it for the map).
 export function summarize(ride, patterns, fit = fitPattern(ride.samples, patterns)) {
   const base = { id: ride.id, line: ride.line, vehicleId: ride.vehicleId, dest: ride.dest, startedAt: ride.startedAt, endedAt: ride.endedAt,
+    ...(ride.mode ? { mode: ride.mode } : {}),   // rail rides (rail.js): tram or metro
     tunnelPassages: ride.tunnelPassages, allZen: ride.samples.length > 0 && ride.samples.every(s => s.zen),
     path: ride.samples.map(s => ({ t: s.t, lat: s.lat, lon: s.lon, zen: s.zen })), stops: [], segments: [] };
   const best = ride.samples.length < 2 ? null : fit;
