@@ -193,6 +193,11 @@ body.following-mode .bus.minor:not(.followed) { opacity: .3; }
 .stops li.now { font-weight: 600; }
 .stops .lt { color: var(--late); font-size: 11px; font-weight: 600; }
 .bw-body, .bw-pick { display: contents; }
+/* The share picker sits in its own slot after the window's body; order puts it right below the buttons */
+.buswin .acts, .buswin .sharepick { order: 1; } .buswin .late { order: 2; }
+.buswin .more { font: 600 13px var(--body); border: 0; background: none; color: var(--muted); padding: 6px 0 0; cursor: pointer; text-align: left; }
+.stops li.end { font-weight: 600; }
+.stops li.gap { color: var(--muted); font-style: italic; }
 .sharepick { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
 .sharepick label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
 .sharepick select { font: 14px var(--body); padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
@@ -2646,7 +2651,9 @@ function busBody(v, now) {
     return `<li class="${st}"><span>${esc(clock(j.aimedDep))}</span><span class="mini" style="--c:${colorFor(j.code)}">${esc(j.code)}</span>
       <span class="rt" title="${esc(j.origin)} – ${esc(j.dest)}">${esc(j.origin)} → ${esc(j.dest)}</span><span>${esc(tail)}</span></li>`;
   }).join("");
-  const picking = sharePick.open && sharePick.key === key;
+  const picking = sharePick.open && sharePick.key === key, pr = tripProgress(journeyOf(v), v);
+  const acts = `<div class="acts"><button class="go showmap" type="button">${follow?.active ? "Følg bussen" : "Vis på kartet"}</button>
+    ${v.vehicleId ? `<button class="go share" type="button" aria-expanded="${picking}">Del denne bussen</button>` : ""}</div>`;
   return `
     <section><h3>Nå</h3><dl>
       ${row("Forsinkelse", d.text ? `<span class="delay ${d.cls}">${esc(d.text)}</span>` : "")}
@@ -2659,21 +2666,21 @@ function busBody(v, now) {
       ${row("Fremme", curTrip?.expArr ? esc(`ca. kl. ${clock(curTrip.expArr)}`) : "")}
       ${row("Neste tur", trip.next ? esc(`kl. ${clock(trip.next.expDep)} fra ${trip.next.origin}`) : "")}
     </dl></section>
-    <section><h3>Forsinkelse mens siden har vært åpen</h3>${sparkline(h?.delays || [], now)}</section>
-    <section><h3>Turer i dag</h3>
+    ${!follow?.active && pr && !pr.done ? stopsSection(pr, -1, busAllStops === key) : ""}
+    ${acts}
+    <section class="late"><h3>Forsinkelse mens siden har vært åpen</h3>${sparkline(h?.delays || [], now)}</section>
+    <section class="late"><h3>Turer i dag</h3>
       ${!v.vehicleId ? `<div class="note">Bussen har ingen kjøretøy-ID i dataene.</div>`
         : trips.length ? `<div class="tally">${done.length} kjørt · ${cur.length ? "1 pågår · " : ""}${plan.length} planlagt${lines.length ? ` · linje ${lines.map(esc).join(", ")}` : ""}</div><ul class="trips">${tripRows}</ul>
           <div class="note">Telt fra sanntidsrutetidene for ${lines.length > 1 ? "linjene" : "linjen"} bussen kjører. Turer på andre linjer og turer som er tatt ut av sanntidsdataene kommer ikke med.</div>`
         : loadingEt ? `<div class="note">Henter turer …</div>`
         : `<div class="note">Fant ingen turer med denne bussen i sanntidsrutetidene. Skyss oppgir trolig ikke hvilken buss som kjører hvilken tur.</div>`}
     </section>
-    <section><h3>Kjøretøy</h3><dl>
+    <section class="late"><h3>Kjøretøy</h3><dl>
       ${row("Kjøretøy-ID", v.vehicleId ? esc(v.vehicleId) : "ukjent")}
       ${row("Selskap", v.operator?.name ? esc(v.operator.name) : v.operator?.operatorRef ? esc(v.operator.operatorRef) : "")}
       ${row("Linje", esc(`${code}${v.line?.lineName ? " " + v.line.lineName : ""}`))}
-    </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>
-    <div class="acts"><button class="go showmap" type="button">${follow?.active ? "Følg bussen" : "Vis på kartet"}</button>
-    ${v.vehicleId ? `<button class="go share" type="button" aria-expanded="${picking}">Del denne bussen</button>` : ""}</div>`;
+    </dl><div class="note">Registreringsnummer, alder og drivstoff ligger i Enturs kjøretøyregister, som ikke er åpent.</div></section>`;
 }
 function bindBusActs(win, v) {
   win.querySelector(".showmap").onclick = () => follow?.active ? resumeFollow() : focusVehicle(keyOf(v));
@@ -2683,10 +2690,14 @@ function bindBusActs(win, v) {
     const key = keyOf(v);
     sharePick = { key, open: !(sharePick.open && sharePick.key === key), stop: sharePick.key === key ? sharePick.stop : "" };
     renderWin();
+    if (sharePick.open) win.querySelector(".sharepick")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
+  const all = !follow?.active && win.querySelector(".allstops");
+  if (all) all.onclick = () => { busAllStops = busAllStops === keyOf(v) ? null : keyOf(v); renderWin(); };
 }
 const renderWin = () => { const now = Date.now(); if (follow?.active) renderFollow(now); else if (busKey) renderBus(now); };
 let sharePick = { key: null, open: false, stop: "" };   // the «Hvor går du av?» picker; stop = the picked call's order
+let busAllStops = null;   // the bus whose window lists all its remaining stops
 // stop: a call of the trip ({ name, order }); the link carries the name, and the order for a stop the trip passes twice
 function shareUrl(v, stop) {
   return `${location.origin}${location.pathname}?bussid=${encodeURIComponent(v.vehicleId)}&region=${CODESPACE}`
@@ -2760,6 +2771,18 @@ function stopsForShare(v) {
   const pr = tripProgress(journeyOf(v), v);
   return pr && !pr.done ? pr.calls.slice(pr.idx + (pr.atStop ? 1 : 0)) : [];
 }
+// «Kommende stopp»: the next five stops (all on request) and the end stop, with real-time times.
+// mi: the index of the sharer's stop (highlighted), -1 for none
+function stopsSection(pr, mi, all) {
+  const rest = pr.calls.slice(pr.idx), shown = all || rest.length <= 6 ? rest : [...rest.slice(0, 5), null, rest.at(-1)];
+  return `<section><h3>Kommende stopp</h3><ul class="stops">${shown.map((c, k) => {
+    if (!c) return `<li class="gap"><span></span><span>… ${rest.length - 6} stopp til</span><span></span></li>`;
+    const i = pr.calls.indexOf(c), t = callTime(c), late = t && c.aimed ? Math.round((t - c.aimed) / 60000) : 0;
+    const cls = i === mi ? "mine" : i === pr.idx && pr.atStop ? "now" : i === pr.calls.length - 1 ? "end" : "";
+    return `<li class="${cls}"><span>${t ? esc(clock(t)) : "–"}</span><span>${esc(c.name)}</span><span class="lt">${late >= 2 ? `+${late} min` : ""}</span></li>`;
+  }).join("")}</ul>${rest.length > 6 ? `<button class="more allstops" type="button">${all ? "Vis færre stopp" : `Vis alle ${rest.length} gjenværende stopp`}</button>` : ""}
+  <div class="note">Forventede tider fra sanntidsdataene.</div></section>`;
+}
 const inMin = (t, now) => { const m = Math.round((t - now) / 60000); return m <= 0 ? "nå" : m < 60 ? `om ${m} min` : ""; };
 function renderFollow(now) {
   const win = document.getElementById("buswin"), top = win.scrollTop;
@@ -2809,16 +2832,7 @@ function renderFollow(now) {
           ${next !== last ? `<dt>Endestopp</dt><dd>${esc(last.name)}</dd><span class="t">${esc(tcell(last))}</span>` : ""}
         </dl>`;
     }
-    let stops = "";
-    if (follow.expanded && pr && !done) {
-      const rest = pr.calls.slice(pr.idx), mi = matchStop(pr.calls, sharedStop, sharedNr, pr.idx), shown = follow.allStops ? rest : rest.slice(0, 5);
-      stops = `<section><h3>Kommende stopp</h3><ul class="stops">${shown.map((c, k) => {
-        const t = callTime(c), late = t && c.aimed ? Math.round((t - c.aimed) / 60000) : 0;
-        const cls = pr.idx + k === mi ? "mine" : k === 0 && pr.atStop ? "now" : "";
-        return `<li class="${cls}"><span>${t ? esc(clock(t)) : "–"}</span><span>${esc(c.name)}</span><span class="lt">${late >= 2 ? `+${late} min` : ""}</span></li>`;
-      }).join("")}</ul>${rest.length > 5 ? `<button class="more allstops" type="button">${follow.allStops ? "Vis færre stopp" : `Vis alle ${rest.length} gjenværende stopp`}</button>` : ""}
-      <div class="note">Forventede tider fra sanntidsdataene.</div></section>`;
-    }
+    const stops = follow.expanded && pr && !done ? stopsSection(pr, matchStop(pr.calls, sharedStop, sharedNr, pr.idx), follow.allStops) : "";
     html = head(`mot ${v.destinationName || j?.dest || "ukjent"}`, state) + body
       + `<button class="more toggle" type="button" aria-expanded="${follow.expanded}">${follow.expanded ? "▴ Færre detaljer" : "▾ Stopp og flere detaljer"}</button>`
       + (follow.expanded ? stops + busBody(v, now) : "");

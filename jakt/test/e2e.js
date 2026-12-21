@@ -559,7 +559,8 @@ t("bus map follow: the compact card shows status, next stop and ETA; &stopp= giv
   await card.getByRole("button", { name: /Stopp og flere detaljer/ }).click();
   await card.getByText("Kommende stopp").waitFor();
   assert.deepEqual(await card.locator(".stops li").evaluateAll(l => l.map(li => [li.children[1].textContent, li.className])),
-    [["Stopp 2", ""], ["Stopp 3", "mine"], ["Stopp 4", ""]]);
+    [["Stopp 2", ""], ["Stopp 3", "mine"], ["Stopp 4", "end"]]);
+  assert.equal(await card.locator("h3", { hasText: "Kommende stopp" }).count(), 1);   // not twice (the details below have none)
   await card.getByText("Turer i dag").waitFor();
   assert.ok(await card.getByRole("button", { name: "Del denne bussen" }).isVisible());
   const big = await card.boundingBox();
@@ -624,8 +625,15 @@ t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries 
   assert.equal(await win.evaluate(w => w.classList.contains("followcard")), false);   // the full window, as before
   await win.getByText("Turer i dag").waitFor();
   await win.getByText("1 pågår", { exact: false }).waitFor();
+  // «Mer om bussen» lists the coming stops with times (end stop marked), above the buttons and the details
+  assert.deepEqual(await win.locator(".stops li").evaluateAll(l => l.map(li => [li.children[1].textContent, li.className])),
+    [["Stopp 2", ""], ["Stopp 3", ""], ["Stopp 4", "end"]]);
+  await page.setViewportSize({ width: 390, height: 664 });   // a phone: the window is a sheet that scrolls
   await win.getByRole("button", { name: "Del denne bussen" }).click();
   const sel = win.getByLabel("Hvor går du av?");
+  // the picker opens right below the button and scrolls into view (it used to open out of sight at the bottom)
+  await page.waitForFunction(() => { const r = document.querySelector(".sharepick").getBoundingClientRect(), w = document.getElementById("buswin").getBoundingClientRect(); return r.top >= w.top && r.bottom <= w.bottom + 1; });
+  assert.ok(await page.evaluate(() => { const a = document.querySelector("#buswin .acts").getBoundingClientRect(), p = document.querySelector(".sharepick").getBoundingClientRect(), d = [...document.querySelectorAll("#buswin h3")].find(h => h.textContent === "Turer i dag").getBoundingClientRect(); return a.bottom <= p.top && p.bottom <= d.top; }));
   assert.deepEqual(await sel.locator("option").evaluateAll(o => o.map(x => [x.value, x.textContent.split(" · ")[0]])),
     [["", "Ikke oppgi stopp"], ["3", "Stopp 2"], ["4", "Stopp 3"], ["5", "Stopp 4"]]);
   await sel.selectOption("4");   // Stopp 3 (order 4)
