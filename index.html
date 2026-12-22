@@ -25,6 +25,7 @@
   --c0: #c2410c; --c1: #7c3aed; --c2: #0e7490; --c3: #be185d;
   --c4: #1d4ed8; --c5: #4d7c0f; --c6: #a16207; --c7: #b91c1c;
   --other: #7d8a84;
+  --srch: #3b4a44;   /* line badges in search results (lines not chosen) */
   --display: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
   --body: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: light;
@@ -34,7 +35,7 @@
     --bg: #101513; --panel: #171e1b; --fg: #e6ece9; --muted: #95a39c; --line: #2a3430;
     --accent: #4cc28a; --late: #f08a62; --early: #7fa8e6; --tunnel: #c9b48a; --warn: #f59e0b; --me: #60a5fa;
     --c0: #fb923c; --c1: #a78bfa; --c2: #22b8cf; --c3: #f472b6; --c4: #60a5fa; --c5: #a3c94a; --c6: #e0b24a; --c7: #f87171;
-    --other: #6b7872;
+    --other: #6b7872; --srch: #52615a;
     color-scheme: dark;
   }
 }
@@ -67,6 +68,42 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
 .add input { flex: 1; min-width: 0; font: 14px var(--body); padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
 .add button, .linkbtn { font: 600 13px var(--body); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); padding: 7px 12px; cursor: pointer; }
 .linkbtn { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; font-weight: 500; font-size: 12px; }
+/* Line search: results inline below the field (no network while typing) */
+.add input[type="search"] { -webkit-appearance: none; appearance: none; font-size: 16px; }   /* 16px: iOS does not zoom in on focus */
+.lres { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.lres-note { font-size: 12px; color: var(--muted); padding: 6px 10px; }
+.lres-note:empty { display: none; }
+.lres-note + ul { border-top: 1px solid var(--line); }
+.lres-note .spin, .chip .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -1px; margin-right: 5px; }
+@media (prefers-reduced-motion: no-preference) { .spin { animation: spin .8s linear infinite; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+#lineResults { list-style: none; margin: 0; padding: 0; max-height: calc(8 * 48px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+#lineResults:empty { display: none; }
+#lineResults li { display: grid; grid-template-columns: 48px 1fr; gap: 10px; align-items: center; min-height: 48px; padding: 6px 10px; cursor: pointer; border-top: 1px solid var(--line); -webkit-tap-highlight-color: transparent; }
+#lineResults li:first-child { border-top: 0; }
+#lineResults li:hover, #lineResults li[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+#lineResults li.mine { cursor: default; }
+#lineResults .badge { font-size: 16px; padding: 5px 0; }
+#lineResults .lname { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lineResults .lmeta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#lineResults .lmeta .on { color: var(--accent); font-weight: 600; }
+#lineResults .lmeta .added { color: var(--fg); font-weight: 600; }
+.add .cancel { display: none; border: 0; background: none; color: var(--accent); padding: 7px 4px; }
+/* Phone: while searching, the panel covers the screen with the field at the top, so the results
+   stay above the on-screen keyboard; it goes back to a bottom sheet when a line is picked */
+@media (max-width: 720px) {
+  body.searching #panel { position: fixed; inset: 0; max-height: none; z-index: 1200; border-top: 0;
+    padding-top: max(12px, env(safe-area-inset-top, 0px)); }
+  body.searching #panel > :not(#mylines) { display: none; }
+  body.searching #resetLines { display: none; }
+  body.searching .add .cancel { display: block; }
+  body.searching #addBtn { display: none; }
+}
+.chip.fresh { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent); }
+@media (prefers-reduced-motion: no-preference) { .chip.fresh { animation: chipin .5s ease-out both; } }
+@keyframes chipin { from { transform: scale(.85); box-shadow: 0 0 0 8px color-mix(in srgb, var(--c) 45%, transparent); } }
+.chip.err small { color: var(--late); }
+.chipgrp:has(.chip[aria-pressed="true"]) .chip.err small { color: #fff; }
 .hint { font-size: 12px; color: var(--muted); margin-top: 6px; min-height: 0; }
 .hint:empty { display: none; }
 .popadd { margin-top: 6px; font: 600 12px var(--body); border: 1px solid currentColor; background: none; color: inherit; border-radius: 5px; padding: 4px 8px; cursor: pointer; }
@@ -268,15 +305,20 @@ body.following-mode .bus.minor:not(.followed) { opacity: .3; }
   <div>
     <label class="region">Område <select id="region"></select></label>
   </div>
-  <div>
+  <div id="mylines">
     <div class="section-label">Mine linjer</div>
     <div class="chips" id="chips" style="margin-top:6px"></div>
-    <form class="add" id="addForm" autocomplete="off">
-      <input id="addLine" list="lineOptions" inputmode="numeric" maxlength="6" placeholder="Legg til linje, f.eks. 3" aria-label="Linjenummer">
-      <button type="submit">Legg til</button>
+    <form class="add" id="addForm" autocomplete="off" role="search">
+      <input id="addLine" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+        placeholder="Søk linje, sted eller nummer" aria-label="Søk etter linje å legge til" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lineResults">
+      <button type="submit" id="addBtn">Legg til</button>
+      <button type="button" class="cancel" id="searchCancel">Avbryt</button>
     </form>
-    <datalist id="lineOptions"></datalist>
     <div class="hint" id="addHint" aria-live="polite"></div>
+    <div class="lres" id="lineResultsWrap" hidden>
+      <div class="lres-note" id="lineResultsNote" aria-live="polite"></div>
+      <ul id="lineResults" role="listbox" aria-label="Linjer"></ul>
+    </div>
     <button type="button" class="linkbtn" id="resetLines" style="margin-top:6px">Tilbakestill til 12, 19, 26 og 27</button>
   </div>
   <label class="toggle" id="showAllWrap"><input type="checkbox" id="showAll"> <span id="showAllText">Vis alle andre linjer også (grå)</span></label>
@@ -301,6 +343,7 @@ body.following-mode .bus.minor:not(.followed) { opacity: .3; }
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="regions.js"></script>
+<script src="linesearch.js"></script>
 <script>
 // ---------- Area (Entur codespace) ----------
 // Chosen in the panel (bb.region, Skyss by default). A shared link's &region= applies to that page
@@ -626,7 +669,7 @@ const isStale = (v, now) => now - (history.get(keyOf(v))?.lastUpd ?? Date.parse(
 // the others are kept as variants and count for tunnels, stops, termini and the drawn route lines.
 function buildRoute(code, line) {
   const pats = (line?.journeyPatterns || []).filter(p => p.quays?.length > 1);
-  if (!pats.length) return { error: "Fant ingen stopp for linjen." };
+  if (!pats.length) return { error: "Fant ingen stopp for linjen.", t: Date.now() };
   // The regular route is the variant with the most trips (most stops if trips are unknown);
   // variants with few trips (under 15 % of the busiest) are detours, e.g. 26 along Sandviken.
   const trips = p => Array.isArray(p.serviceJourneys) ? p.serviceJourneys.length : null;
@@ -808,8 +851,11 @@ async function fetchLine(id, query) {
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
 }
+// A failed route is tried again after a minute (on the next poll), not only after a reload
+const ROUTE_RETRY_MS = 60 * 1000;
 async function loadRoute(code) {
-  if (routes.has(code)) return;
+  const had = routes.get(code);
+  if (had && !(had.error && Date.now() - (had.t || 0) > ROUTE_RETRY_MS)) return;
   const hit = cachedLine(code);
   if (hit) { routes.set(code, buildRoute(code, hit)); render(); return; }
   routes.set(code, { loading: true });
@@ -833,17 +879,9 @@ async function loadRoute(code) {
     if (json.data?.line) cacheLine(code, json.data.line);
   } catch (e) {
     await quick;
-    if (routes.get(code)?.loading) routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).` });
+    if (routes.get(code)?.loading) routes.set(code, { error: `Fikk ikke hentet stoppene (${e.message}).`, t: Date.now() });
   }
   render();
-}
-// Start fetching while the user is still typing a line number
-let prefetchTimer = null;
-function prefetchLine(raw) {
-  clearTimeout(prefetchTimer);
-  const code = String(raw || "").trim().toUpperCase();
-  if (!/^[0-9A-ZÆØÅ]{1,6}$/.test(code) || routes.has(code)) return;
-  prefetchTimer = setTimeout(() => loadRoute(code), 400);
 }
 
 // ---------- Map ----------
@@ -2037,66 +2075,290 @@ function attachPanZoom(svg) {
 }
 
 // ---------- Panel ----------
+// Lines in traffic now: code -> { n, name } (the name from the feed, for lines the catalogue lacks)
+function liveCounts(now) {
+  const out = new Map();
+  for (const v of liveVehicles(now)) {
+    const c = v.line?.publicCode; if (!c) continue;
+    const x = out.get(c); if (x) x.n++; else out.set(c, { n: 1, name: v.line.lineName || "" });
+  }
+  return out;
+}
+const busWord = n => n === 1 ? "buss" : "busser";
+// A just-added line's chip is highlighted for a moment, and says «henter …» until its route is drawn
+const FRESH_MS = 2500;
+let freshLine = null, pendingAdd = null;
+function routeState(code) {
+  const r = routes.get(code);
+  return !r || r.loading ? "loading" : r.error ? "error" : "ok";
+}
+const setHint = text => { document.getElementById("addHint").textContent = text; };
 function renderChips() {
   const el = document.getElementById("chips");
   el.textContent = "";
+  const now = Date.now(), counts = liveCounts(now);
   for (const code of lineCodes()) {
-    const n = liveVehicles(Date.now()).filter(v => v.line?.publicCode === code).length;
+    const n = counts.get(code)?.n || 0;
+    const st = active.has(code) ? routeState(code) : "ok";   // hidden lines fetch their route when shown
+    const fresh = freshLine?.code === code && now - freshLine.t < FRESH_MS;
     const grp = document.createElement("span");
     grp.className = "chipgrp"; grp.style.setProperty("--c", colorFor(code));
     const b = document.createElement("button");
-    b.className = "chip"; b.id = "chip-" + code;
+    b.className = "chip" + (st === "error" ? " err" : "") + (fresh ? " fresh" : "");
+    if (fresh) b.style.animationDelay = `-${now - freshLine.t}ms`;   // a re-render doesn't restart the highlight
+    b.id = "chip-" + code;
     b.setAttribute("aria-pressed", active.has(code));
-    b.title = active.has(code) ? `Skjul linje ${code}` : `Vis linje ${code}`;
+    b.setAttribute("aria-busy", st === "loading");
+    b.title = st === "error" ? `Linje ${code}: ${routes.get(code).error}` : active.has(code) ? `Skjul linje ${code}` : `Vis linje ${code}`;
     const nAlerts = alertsByLine.get(code)?.length || 0;
-    b.innerHTML = `${esc(code)}<small>${n} ${n === 1 ? "buss" : "busser"}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
-    b.onclick = () => { active.has(code) ? active.delete(code) : active.add(code); saveLines(); render(); };
+    const small = st === "loading" ? `<span class="spin" aria-hidden="true"></span>henter …`
+      : `${n} ${busWord(n)}${st === "error" ? " · uten rute" : ""}`;
+    b.innerHTML = `${esc(code)}<small>${small}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
+    b.onclick = () => {
+      active.has(code) ? active.delete(code) : active.add(code); saveLines();
+      if (active.has(code)) { loadRoute(code); if (etLoaded && !etByLine.has(code)) loadTimetables([code]); }
+      render();
+    };
     const x = document.createElement("button");
-    x.className = "rm"; x.textContent = "×"; x.title = x.ariaLabel = `Fjern linje ${code}`;
+    x.className = "rm"; x.textContent = "×"; x.title = `Fjern linje ${code}`;
     x.setAttribute("aria-label", `Fjern linje ${code}`);
     x.onclick = () => removeLine(code);
     grp.append(b, x);
     el.appendChild(grp);
   }
-  if (!myLines.length) { const p = document.createElement("span"); p.className = "hint"; p.textContent = "Ingen linjer valgt. Legg til en under."; el.appendChild(p); }
-  // Suggestions: lines in traffic right now that are not already chosen
-  const inTraffic = new Map();
-  for (const v of liveVehicles(Date.now())) { const c = v.line?.publicCode; if (c) inTraffic.set(c, (inTraffic.get(c) || 0) + 1); }
-  const dl = document.getElementById("lineOptions"); dl.textContent = "";
-  for (const c of [...inTraffic.keys()].filter(c => !isMine(c)).sort(byCode)) {
-    const o = document.createElement("option"); o.value = c; o.label = `${inTraffic.get(c)} i trafikk`; dl.appendChild(o);
+  if (!myLines.length) { const p = document.createElement("span"); p.className = "hint"; p.textContent = "Ingen linjer valgt. Søk etter en under."; el.appendChild(p); }
+  // The route of a just-added line failed: say so (the buses are shown all the same)
+  if (pendingAdd && routeState(pendingAdd) !== "loading") {
+    const code = pendingAdd; pendingAdd = null;
+    if (isMine(code) && routeState(code) === "error") setHint(`Linje ${code} er lagt til, men ruten kunne ikke hentes (${routes.get(code).error}) Bussene vises likevel.`);
   }
-  const others = liveVehicles(Date.now()).filter(v => !isMine(v.line?.publicCode)).length;
-  document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${others === 1 ? "buss" : "busser"})`;
+  const others = liveVehicles(now).filter(v => !isMine(v.line?.publicCode)).length;
+  document.getElementById("showAllText").textContent = `Vis alle andre linjer også (grå, ${others} ${busWord(others)})`;
   document.getElementById("resetLines").hidden = !IS_SKY || lineCodes().join() === [...DEFAULT_LINES].sort(byCode).join();
+  refreshResultCounts(counts);
 }
+function persistLines() { store.set(rk("bb.lines"), myLines); store.set(rk("bb.active"), [...active]); }
 function saveLines() {
-  store.set(rk("bb.lines"), myLines); store.set(rk("bb.active"), [...active]);
-  // Fetch deviation messages again when the set of lines changes
+  persistLines();
+  // Fetch deviation messages and trips again when the set of lines changes
   const k = lineCodes().join();
   if (k !== lastAlertCodes) { lastAlertCodes = k; loadSituations(); loadTimetables(); }
 }
+// Deviation messages for a new line: a moment later, so the route (what the user waits for) goes first
+let situationsTimer = null;
+function scheduleSituations(ms = 3000) { clearTimeout(situationsTimer); situationsTimer = setTimeout(loadSituations, ms); }
+// Returns true when the line is (now) one of «Mine linjer»
 function addLine(raw) {
-  const code = String(raw || "").trim().toUpperCase();
-  const hint = document.getElementById("addHint");
-  if (!code) return;
-  if (!/^[0-9A-ZÆØÅ]{1,6}$/.test(code)) { hint.textContent = "Skriv bare linjenummeret, for eksempel 3 eller 50E."; return; }
-  if (isMine(code)) { active.add(code); hint.textContent = `Linje ${code} er allerede med.`; saveLines(); render(); return; }
-  if (myLines.length >= MAX_LINES) { hint.textContent = `Du kan ha opptil ${MAX_LINES} linjer. Fjern en først.`; return; }
+  const code = LineSearch.codeOf(raw);
+  if (!code) return false;
+  if (!LineSearch.isCode(code)) { setHint("Skriv bare linjenummeret, for eksempel 3 eller 50E."); return false; }
+  if (isMine(code)) {
+    setHint(`Linje ${code} er allerede med.`);
+    if (!active.has(code)) { active.add(code); saveLines(); loadRoute(code); if (etLoaded && !etByLine.has(code)) loadTimetables([code]); render(); }
+    return true;
+  }
+  if (myLines.length >= MAX_LINES) { setHint(`Du kan ha opptil ${MAX_LINES} linjer. Fjern en først.`); return false; }
   const used = new Set(myLines.map(l => l.c));
   const c = [...Array(MAX_LINES).keys()].find(i => !used.has(i));
   myLines.push({ code, c });
   active.add(code);
-  const running = [...vehicles.values()].some(v => v.line?.publicCode === code);
-  hint.textContent = running ? "" : `Linje ${code} har ingen busser ute akkurat nå. Den vises når den kjører.`;
-  saveLines(); loadRoute(code); render();     // all buses in the region are already loaded
+  persistLines(); lastAlertCodes = lineCodes().join();
+  const n = liveCounts(Date.now()).get(code)?.n || 0;   // all buses in the region are already loaded
+  setHint(n ? `Linje ${code} lagt til · ${n} ${busWord(n)} på kartet` : `Linje ${code} lagt til · ingen busser ute akkurat nå. Den vises når den kjører.`);
+  freshLine = { code, t: Date.now() }; pendingAdd = code;
+  setTimeout(renderChips, FRESH_MS + 50);
+  loadRoute(code);                       // first: the route is what the user is waiting to see
+  if (etLoaded) loadTimetables([code]);  // this line's trips only, merged into what the page has (else the first full load brings them)
+  scheduleSituations();
+  render();
+  showAdded(code, n);
+  return true;
+}
+// Let the user see what was added: the chip comes into view, and (on the map, unless following a
+// bus) the map moves to the line's buses when they are not all in view already
+function revealAdded(code) {   // the new chip and the hint below it, in the panel's view
+  document.getElementById("chip-" + code)?.scrollIntoView({ block: "nearest" });
+  document.getElementById("addHint").scrollIntoView({ block: "nearest" });
+}
+function showAdded(code, n) {
+  revealAdded(code);
+  if (view !== "map" || follow?.active || !n) return;
+  const now = Date.now();
+  const pts = liveVehicles(now).filter(v => v.line?.publicCode === code && v.location).map(v => displayPos(v, tunnelGuess(v, now)));
+  if (!pts.length) return;
+  const b = L.latLngBounds(pts);
+  if (map.getBounds().contains(b)) return;
+  map.flyToBounds(b.pad(0.2), { maxZoom: 14, duration: 0.8 });
 }
 function removeLine(code) {
   myLines = myLines.filter(l => l.code !== code);
   active.delete(code);
-  document.getElementById("addHint").textContent = "";
-  saveLines(); render();
+  setHint("");
+  // Nothing to fetch: just drop what the page had for the line
+  if (!(follow?.active && follow.code === code)) etByLine.delete(code);
+  alertsByLine.delete(code);
+  persistLines(); lastAlertCodes = lineCodes().join();
+  indexTrips(); renderAlerts(); render();
 }
+
+// ---------- Line search («Mine linjer») ----------
+// The region's lines come from Journey Planner in two small requests (the region's operators, then
+// their lines; ~80 kB for Skyss), cached for days and fetched the first time the field is touched,
+// never blocking the map. Searching is local: nothing is fetched while typing. Until the list is
+// there, or if it fails, the lines in traffic now (and a bare line number) still work.
+const CATALOGUE_KEY = `bb.linecat.${CODESPACE}`, CATALOGUE_MS = 5 * 24 * 3600 * 1000, CATALOGUE_RETRY_MS = 30 * 1000;
+const cat = { lines: null, state: "idle", failedAt: 0 };
+async function jpQuery(query) {
+  const res = await fetch(JOURNEY_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query }) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const json = await res.json();
+  if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
+  return json.data || {};
+}
+async function loadCatalogue() {
+  if (cat.lines || cat.state === "loading" || (cat.state === "error" && Date.now() - cat.failedAt < CATALOGUE_RETRY_MS)) return;
+  const c = store.get(CATALOGUE_KEY, null);
+  if (c && Array.isArray(c.lines) && c.lines.length && Date.now() - c.t < CATALOGUE_MS) { cat.lines = c.lines; cat.state = "ok"; updateResults(); return; }
+  cat.state = "loading"; updateResults();
+  try {
+    const ids = ((await jpQuery("{ authorities { id } }")).authorities || []).map(a => a.id).filter(id => String(id).startsWith(`${CODESPACE}:`));
+    if (!ids.length) throw new Error("ingen operatører");
+    const lines = LineSearch.buildCatalogue((await jpQuery(`{ lines(authorities: ${JSON.stringify(ids)}) { id publicCode name transportMode } }`)).lines, CODESPACE);
+    if (!lines.length) throw new Error("ingen linjer");
+    cat.lines = lines; cat.state = "ok";
+    store.set(CATALOGUE_KEY, { t: Date.now(), lines });
+  } catch { cat.state = "error"; cat.failedAt = Date.now(); }
+  updateResults();
+}
+const MODE_NAME = { tram: "Bybane", water: "Båt", rail: "Tog", metro: "T-bane", coach: "Ekspressbuss", funicular: "Bane", cableway: "Bane" };
+const srch = { open: false, rows: [], sel: -1, entries: null, entriesKey: "" };
+const searchEl = document.getElementById("addLine"), resWrap = document.getElementById("lineResultsWrap");
+const resList = document.getElementById("lineResults"), resNote = document.getElementById("lineResultsNote");
+function searchEntries(counts) {
+  const key = (cat.lines ? cat.lines.length : "-") + "|" + [...counts.keys()].join();
+  if (key !== srch.entriesKey) { srch.entriesKey = key; srch.entries = LineSearch.merge(cat.lines, counts); }
+  return srch.entries;
+}
+// Empty field: lines in traffic in the part of the map in view (busiest first), then the busiest
+// elsewhere; not the ones already chosen. Worked out here from the map; nothing is sent anywhere.
+function suggestions(counts, now) {
+  const bounds = view === "map" ? map.getBounds() : null, inView = new Map();
+  if (bounds) for (const v of liveVehicles(now)) { const c = v.line?.publicCode; if (c && v.location && bounds.contains(posOf(v))) inView.set(c, (inView.get(c) || 0) + 1); }
+  const byCodeMap = new Map(searchEntries(counts).map(e => [e.code, e]));
+  return [...counts.keys()].filter(c => !isMine(c))
+    .sort((a, b) => (inView.get(b) || 0) - (inView.get(a) || 0) || counts.get(b).n - counts.get(a).n || byCode(a, b))
+    .slice(0, 8).map(c => byCodeMap.get(c) || LineSearch.prepare({ code: c, name: counts.get(c).name }));
+}
+function resultsFor(q, counts) {
+  const rows = LineSearch.search(searchEntries(counts), q, { liveCount: new Map([...counts].map(([c, x]) => [c, x.n])) });
+  // A bare line number nobody has heard of can still be added (it shows up when it runs)
+  if (LineSearch.looksLikeNumber(q) && !rows.some(r => r.score === 0)) rows.push({ code: LineSearch.codeOf(q), name: "", fallback: true });
+  return rows;
+}
+function metaHtml(r, counts) {
+  const n = counts.get(r.code)?.n || 0;
+  const parts = [];
+  if (isMine(r.code)) parts.push(`<span class="added">Lagt til ✓</span>`);
+  if (MODE_NAME[r.mode]) parts.push(MODE_NAME[r.mode]);
+  parts.push(n ? `<span class="on">${n} i trafikk nå</span>` : "ikke i trafikk nå");
+  return parts.join(" · ");
+}
+function rowHtml(r, i, counts) {
+  const mine = isMine(r.code);
+  const name = r.fallback ? `Legg til linje ${r.code}` : r.name || `Linje ${r.code}`;
+  return `<li id="lr-${i}" role="option" data-i="${i}" aria-selected="${i === srch.sel}" class="${mine ? "mine" : ""}">`
+    + `<div class="badge" style="--c:${mine ? colorFor(r.code) : "var(--srch)"}${r.code.length > 3 ? ";font-size:13px" : ""}">${esc(r.code)}</div>`
+    + `<div style="min-width:0"><div class="lname">${esc(name)}</div><div class="lmeta">${metaHtml(r, counts)}</div></div></li>`;
+}
+function updateResults() {
+  if (!srch.open) return;
+  const now = Date.now(), counts = liveCounts(now), q = searchEl.value.trim();
+  const rows = q ? resultsFor(q, counts) : suggestions(counts, now);
+  const notes = [];
+  if (cat.state === "loading") notes.push(`<span class="spin" aria-hidden="true"></span>Henter linjelisten …`);
+  if (!q && rows.length) notes.push("I trafikk her nå – trykk for å legge til");
+  if (!q && !rows.length && cat.state !== "loading") notes.push("Skriv et linjenummer eller et sted, for eksempel «3» eller «Åsane».");
+  if (q && !rows.length) notes.push(`Fant ingen linje som passer «${esc(q)}».`);
+  if (cat.state === "error" && !cat.lines) notes.push("Fikk ikke hentet linjelisten. Søker blant linjene i trafikk nå.");
+  resNote.innerHTML = notes.join(" ");
+  srch.rows = rows; if (srch.sel >= rows.length) srch.sel = -1;
+  resList.innerHTML = rows.map((r, i) => rowHtml(r, i, counts)).join("");
+  markSel(false);
+  fitResults();
+}
+// Each 10 s render: only the counts change, in place (the list doesn't jump while you type)
+function refreshResultCounts(counts) {
+  if (!srch.open) return;
+  for (const li of resList.children) {
+    const r = srch.rows[+li.dataset.i]; if (!r) continue;
+    const m = li.querySelector(".lmeta"), html = metaHtml(r, counts);
+    if (m.innerHTML !== html) m.innerHTML = html;
+  }
+}
+function markSel(scroll = true) {
+  for (const li of resList.children) li.setAttribute("aria-selected", +li.dataset.i === srch.sel);
+  const cur = srch.sel >= 0 ? document.getElementById("lr-" + srch.sel) : null;
+  if (cur) { searchEl.setAttribute("aria-activedescendant", cur.id); if (scroll) cur.scrollIntoView({ block: "nearest" }); }
+  else searchEl.removeAttribute("aria-activedescendant");
+}
+// On a phone the keyboard covers the lower part of the screen: keep the list above it
+function fitResults() {
+  const vv = window.visualViewport;
+  if (!srch.open || !vv) return;
+  const room = vv.offsetTop + vv.height - resList.getBoundingClientRect().top - 8;
+  resList.style.maxHeight = room > 0 && room < 8 * 48 ? Math.max(3 * 48, room) + "px" : "";
+}
+const phoneLayout = window.matchMedia("(max-width: 720px)");
+function openResults() {
+  if (!srch.open) {
+    srch.open = true; resWrap.hidden = false; searchEl.setAttribute("aria-expanded", "true");
+    if (phoneLayout.matches) { document.body.classList.add("searching"); document.getElementById("panel").scrollTop = 0; }
+  }
+  updateResults();
+}
+function closeResults() {
+  if (!srch.open) return;
+  document.body.classList.remove("searching");
+  srch.open = false; srch.sel = -1; resWrap.hidden = true;
+  searchEl.setAttribute("aria-expanded", "false"); searchEl.removeAttribute("aria-activedescendant");
+}
+function pick(r) {
+  if (isMine(r.code) && active.has(r.code)) { setHint(`Linje ${r.code} er allerede med.`); return; }
+  if (!addLine(r.code)) return;
+  searchEl.value = ""; closeResults();
+  searchEl.blur();   // the keyboard goes away, so the chip and the map can be seen
+  revealAdded(LineSearch.codeOf(r.code));   // the panel is a bottom sheet again
+}
+searchEl.addEventListener("pointerdown", () => loadCatalogue());   // a head start before focus
+searchEl.addEventListener("focus", () => { loadCatalogue(); openResults(); });
+searchEl.addEventListener("input", () => { srch.sel = -1; setHint(""); openResults(); });
+searchEl.addEventListener("keydown", e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!srch.open) openResults();
+    const n = srch.rows.length; if (!n) return;
+    srch.sel = e.key === "ArrowDown" ? (srch.sel + 1) % n : srch.sel <= 0 ? n - 1 : srch.sel - 1;
+    markSel();
+  } else if (e.key === "Escape" && srch.open) { e.preventDefault(); e.stopPropagation(); closeResults(); }
+});
+// Enter / «Legg til»: the highlighted row, else an exact line number or the only match
+document.getElementById("addForm").onsubmit = e => {
+  e.preventDefault();
+  if (srch.open && srch.rows[srch.sel]) return pick(srch.rows[srch.sel]);
+  const q = searchEl.value.trim(); if (!q) return;
+  const rows = resultsFor(q, liveCounts(Date.now()));
+  const choice = rows.find(r => r.score === 0) || (rows.length === 1 ? rows[0] : null) || (!cat.lines && rows.find(r => r.fallback));
+  if (choice) return pick(choice);
+  if (!rows.length) { setHint(`Fant ingen linje som passer «${q}». Skriv et linjenummer, for eksempel 3 eller 50E, eller et sted.`); return; }
+  openResults(); srch.sel = 0; markSel();
+  setHint(`${rows.length} linjer passer. Trykk på den du vil ha.`);
+};
+document.getElementById("searchCancel").onclick = () => { searchEl.value = ""; closeResults(); searchEl.blur(); };
+resList.addEventListener("mousedown", e => e.preventDefault());   // a click on a row keeps the field's focus
+resList.addEventListener("click", e => { const li = e.target.closest("li[data-i]"); const r = li && srch.rows[+li.dataset.i]; if (r) pick(r); });
+document.addEventListener("pointerdown", e => { if (srch.open && !e.target.closest?.("#addForm, #lineResultsWrap")) closeResults(); });
+searchEl.addEventListener("blur", e => { if (srch.open && e.relatedTarget && !e.relatedTarget.closest?.("#addForm, #lineResultsWrap")) closeResults(); });
+window.visualViewport?.addEventListener("resize", fitResults);
 function renderList(now) {
   const list = document.getElementById("list");
   list.textContent = "";
@@ -2272,9 +2534,7 @@ if (!IS_SKY) {
   document.getElementById("game").setAttribute("aria-label", `${REGION.city} som spillby med busser`);
   document.getElementById("map3d").setAttribute("aria-label", `3D-kart over ${REGION.city} med busser`);
 }
-document.getElementById("addLine").addEventListener("input", e => prefetchLine(e.target.value));
-document.getElementById("addForm").onsubmit = e => { e.preventDefault(); const i = document.getElementById("addLine"); addLine(i.value); i.value = ""; };
-document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); document.getElementById("addHint").textContent = ""; saveLines(); render(); };
+document.getElementById("resetLines").onclick = () => { myLines = defaultLines(); active = new Set(DEFAULT_LINES); setHint(""); saveLines(); render(); };
 // Grey buses on the map get an "add this line" button in their popup
 document.getElementById("map").addEventListener("click", e => {
   const info = e.target.closest?.(".popinfo");
@@ -2396,10 +2656,15 @@ function toJourney(code, j) {
     }))
   };
 }
-async function loadTimetables() {
+function wantedEt() {
   const codes = lineCodes().filter(c => active.has(c));
   if (follow?.active && follow.code && !codes.includes(follow.code)) codes.push(follow.code);   // the shared bus's line rides along
-  if (!codes.length) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); return; }
+  return codes;
+}
+// All the lines (each minute), or only some (a line just added or shown), merged into etByLine
+async function loadTimetables(only) {
+  const want = wantedEt(), codes = only ? only.filter(c => want.includes(c)) : want;
+  if (!codes.length) { if (!only) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); } return; }
   const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
   try {
@@ -2411,11 +2676,14 @@ async function loadTimetables() {
     if (!res.ok) throw new Error("HTTP " + res.status);
     const json = await res.json();
     if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
-    const next = new Map();
-    codes.forEach((c, i) => next.set(c, (json.data?.[`t${i}`] || []).map(j => toJourney(c, j)).filter(Boolean)));
-    etByLine = next; etError = null;
-  } catch (e) { etError = e.message; }
-  etLoaded = true;
+    const got = new Map(), still = wantedEt(), next = new Map();
+    codes.forEach((c, i) => got.set(c, (json.data?.[`t${i}`] || []).map(j => toJourney(c, j)).filter(Boolean)));
+    // keep what this request didn't ask for: everything (a partial load), or a line loaded meanwhile
+    for (const [c, list] of etByLine) if (!got.has(c) && (only || still.includes(c))) next.set(c, list);
+    for (const [c, list] of got) if (still.includes(c)) next.set(c, list);   // not a line removed meanwhile
+    etByLine = next; if (!only) etError = null;
+  } catch (e) { if (!only) etError = e.message; }
+  if (!only) etLoaded = true;
   indexTrips();
   render();
 }

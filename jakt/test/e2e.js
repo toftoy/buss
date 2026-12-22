@@ -650,6 +650,185 @@ t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries 
   assert.match(shared[0].text, /^Jeg er på buss 4 mot Stopp 4\. Fremme ved Stopp 3 ca\. \d\d:\d\d\. Følg bussen her:$/);
 });
 
+// --- bus map «Mine linjer» search: live lines 30 (2 buses), 300 (far north, in Knarvik), 5 and 12 ---
+// opts.failCatalogue: Journey Planner refuses everything (catalogue and routes)
+async function routeSearch(page, { failCatalogue = false } = {}) {
+  await page.route(/tile\.openstreetmap|fonts\.g|cdnjs|unpkg/, r => r.abort());   // registered first: later routes win
+  await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
+  await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
+  await page.route("**/overpass-api.de/**", r => r.fulfill({ json: { elements: [] } }));
+  const log = { jp: [], et: [], hold: null };
+  const bus = (id, code, name, lat, lon) => ({ vehicleId: id, destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
+    line: { lineRef: "SKY:Line:" + code, publicCode: code, lineName: name }, location: { latitude: lat, longitude: lon } });
+  await page.route("**/realtime/v2/vehicles/graphql", r => {
+    const q = JSON.parse(r.request().postData()).query;
+    if (q.includes("timetables(")) {
+      log.et.push(q);
+      const data = {}; for (const [, alias] of q.matchAll(/(t\d+): timetables\(/g)) data[alias] = [];
+      return r.fulfill({ json: { data } });
+    }
+    r.fulfill({ json: { data: { vehicles: [bus("V30a", "30", "Tertnes - Åsane terminal", 60.465, 5.32), bus("V30b", "30", "Tertnes - Åsane terminal", 60.47, 5.33),
+      bus("V300", "300", "Knarvik-Åsane-Bergen", 60.545, 5.29), bus("V5", "5", "Sletten - Fyllingsdalen terminal", 60.37, 5.35), bus("V12", "12", "Lyshovden - Sentrum", 60.39, 5.33)] } } });
+  });
+  const catalogue = [["3", "Støbotn - Vadmyra"], ["5", "Sletten - Fyllingsdalen terminal"], ["12", "Lyshovden - Sentrum"], ["30", "Tertnes - Åsane terminal"],
+    ["31", "Ulset - Åsane terminal"], ["300", "Knarvik-Åsane-Bergen"], ["1", "Bergen lufthavn Flesland - Byparken"]]
+    .map(([c, name]) => ({ id: "SKY:Line:" + c, publicCode: c, name, transportMode: c === "1" ? "tram" : "bus" }))
+    .concat([{ id: "SKY:FlexibleLine:x", publicCode: "Skyss Bestilling", name: "Åsane bestilling", transportMode: "bus" }]);
+  await page.route("**/journey-planner/v3/graphql", async r => {
+    const b = JSON.parse(r.request().postData());
+    log.jp.push(b);
+    if (failCatalogue) return r.fulfill({ status: 503, body: "busy" });
+    if (b.query.includes("authorities { id }")) return r.fulfill({ json: { data: { authorities: [{ id: "ATB:Authority:2" }, { id: "SKY:Authority:SKY" }] } } });
+    if (b.query.includes("lines(authorities:")) {
+      assert.match(b.query, /lines\(authorities: \["SKY:Authority:SKY"\]\)/);   // only the region's operators
+      return r.fulfill({ json: { data: { lines: catalogue } } });
+    }
+    if (b.variables?.id) {
+      if (log.hold) await log.hold;
+      return r.fulfill({ json: { data: { line: { ...lineJson.data.line, publicCode: b.variables.id.split(":").pop() } } } });
+    }
+    r.fulfill({ json: { data: {} } });   // deviation messages
+  });
+  return log;
+}
+const mapReady = page => page.waitForFunction(() => /Oppdatert/.test(document.getElementById("status").textContent) && etLoaded, null, { timeout: 5000 });
+const resultCodes = page => page.$$eval("#lineResults li .badge", l => l.map(b => b.textContent));
+const routeAsks = log => log.jp.filter(b => b.variables?.id).map(b => b.variables.id);
+
+t("bus map line search: number and place search show rows without network; a tap adds the chip at once, fetching only that line", async ({ page, url }) => {
+  const log = await routeSearch(page);
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  assert.equal(await input.getAttribute("inputmode"), "search");
+  await input.focus();
+  // the region's lines are fetched once, on focus (operators, then their lines), and cached
+  await page.waitForFunction(() => cat.state === "ok");
+  assert.equal(log.jp.filter(b => /authorities/.test(b.query)).length, 2);
+  // the empty field suggests lines in traffic (not the ones already chosen)
+  await page.locator("#lineResults li").first().waitFor();
+  const sugg = await resultCodes(page);
+  assert.ok(sugg.includes("30") && !sugg.includes("12"), "suggestions: " + sugg);
+  // on a phone the search covers the screen with the field at the top: the rows are in view, above where the keyboard goes
+  const fb = await input.boundingBox(), rb = await page.locator("#lineResults li").first().boundingBox();
+  assert.ok(fb.y < 200 && rb.y + rb.height < 844 / 2, JSON.stringify([fb, rb]));
+  // typing «300» key by key: rows at once, and nothing fetched for 3, 30 or 300
+  const jp0 = log.jp.length, et0 = log.et.length;
+  await input.pressSequentially("3", { delay: 0 });
+  assert.deepEqual(await resultCodes(page), ["3", "30", "300", "31"]);   // exact first, then the ones in traffic
+  await input.pressSequentially("00", { delay: 120 });
+  assert.deepEqual(await resultCodes(page), ["300"]);
+  assert.match(await page.locator("#lineResults li").first().innerText(), /Knarvik-Åsane-Bergen\s+1 i trafikk nå/);
+  await input.fill("30");
+  assert.deepEqual(await resultCodes(page), ["30", "300"]);
+  assert.match(await page.locator("#lineResults li").first().innerText(), /2 i trafikk nå/);
+  // a place: by words, case and å ignored («asane»); the flexible line is not offered
+  await input.fill("Åsane");
+  assert.deepEqual(await resultCodes(page), ["30", "300", "31"]);
+  await input.fill("asane term");
+  assert.deepEqual(await resultCodes(page), ["30", "31"]);
+  assert.match(await page.locator("#lineResults li").nth(1).innerText(), /Ulset - Åsane terminal\s+ikke i trafikk nå/);
+  await input.fill("flesland");
+  assert.match(await page.locator("#lineResults li").first().innerText(), /Bybane · ikke i trafikk nå/);
+  await page.waitForTimeout(700);
+  assert.equal(log.jp.length, jp0, "no Journey Planner request while typing: " + JSON.stringify(log.jp.slice(jp0)));
+  assert.equal(log.et.length, et0, "no timetables while typing");
+  // the 10 s render keeps the list as it is while typing (only counts change in place)
+  await input.fill("åsane");
+  await page.evaluate(() => { window.__row = document.querySelector("#lineResults li"); render(); });
+  assert.equal(await page.evaluate(() => document.querySelector("#lineResults li") === window.__row), true);
+  // tap: the chip is there at once, saying it is fetching; the hint says what happened
+  let release; log.hold = new Promise(r => { release = r; });
+  await page.locator("#lineResults li", { hasText: "Knarvik" }).click();
+  const chip = page.locator("#chip-300");
+  await chip.waitFor();
+  assert.equal(await chip.getAttribute("aria-busy"), "true");
+  assert.match(await chip.innerText(), /henter …/);
+  assert.equal(await page.textContent("#addHint"), "Linje 300 lagt til · 1 buss på kartet");
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await page.locator("#lineResultsWrap").isVisible(), false);
+  assert.notEqual(await page.evaluate(() => document.activeElement?.id), "addLine");   // the keyboard goes away
+  assert.ok(await page.evaluate(() => document.querySelector("#chip-300").classList.contains("fresh")));
+  // the map goes to the new line's bus (it was out of view)
+  await page.waitForFunction(() => map.getBounds().contains([60.545, 5.29]), null, { timeout: 3000 });
+  // one timetables request, for the new line only; the route first, deviation messages later
+  await expectSoon(async () => log.et.length === et0 + 1);
+  assert.equal(log.et.at(-1).match(/timetables\(/g).length, 1);
+  assert.match(log.et.at(-1), /lineRef: "SKY:Line:300"/);
+  assert.deepEqual(routeAsks(log).slice(-2), ["SKY:Line:300", "SKY:Line:300"]);   // quick route, then with trip counts
+  assert.equal(log.jp.slice(jp0).filter(b => /situations/.test(b.query)).length, 0, "deviations wait");
+  release(); log.hold = null;
+  await page.waitForFunction(() => document.getElementById("chip-300").getAttribute("aria-busy") === "false");
+  assert.match(await chip.innerText(), /^300\s*1 buss$/);
+  await expectSoon(async () => log.jp.some(b => /situations/.test(b.query)), 5000);
+  await page.waitForTimeout(300);
+  assert.equal(log.et.length, et0 + 1, "still one timetables request");
+  // searching again: the line is marked as added
+  await input.fill("300");
+  assert.match(await page.locator("#lineResults li").first().innerText(), /Lagt til ✓/);
+  // «Avbryt» closes the search and gives the map back
+  await page.getByRole("button", { name: "Avbryt" }).click();
+  assert.equal(await page.locator("#lineResultsWrap").isVisible(), false);
+  assert.equal(await page.evaluate(() => document.body.classList.contains("searching")), false);
+  // removing a line fetches nothing
+  const before = [log.jp.length, log.et.length];
+  await page.locator(".rm[aria-label='Fjern linje 300']").click();
+  await page.waitForTimeout(300);
+  assert.deepEqual([log.jp.length, log.et.length], before);
+  assert.equal(await page.locator("#chip-300").count(), 0);
+}, PHONE);
+
+t("bus map line search: arrows + Enter, Enter on an exact number, several matches ask to choose, the limit", async ({ page, url }) => {
+  await routeSearch(page);
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  await input.focus(); await page.waitForFunction(() => cat.state === "ok");
+  await input.fill("åsane");
+  await input.press("Enter");   // three match: nothing added, the first is highlighted
+  assert.match(await page.textContent("#addHint"), /3 linjer passer/);
+  assert.equal(await page.locator("#lineResults li[aria-selected=true]").count(), 1);
+  await input.press("ArrowDown");
+  assert.match(await page.locator("#lineResults li[aria-selected=true]").innerText(), /^300/);
+  assert.equal(await input.getAttribute("aria-activedescendant"), "lr-1");
+  await input.press("Enter");
+  await page.locator("#chip-300").waitFor();
+  await input.focus(); await input.fill("5"); await input.press("Enter");   // exact number
+  await page.locator("#chip-5").waitFor();
+  assert.match(await page.textContent("#addHint"), /^Linje 5 lagt til · 1 buss på kartet$/);
+  await input.focus(); await input.fill("12"); await input.press("Enter");
+  assert.equal(await page.textContent("#addHint"), "Linje 12 er allerede med.");
+  // Escape closes the list
+  await input.focus(); await input.fill("3");
+  await input.press("Escape");
+  assert.equal(await page.locator("#lineResultsWrap").isVisible(), false);
+  // up to 8 lines
+  await page.evaluate(() => { for (const c of ["30", "31"]) addLine(c); });
+  await input.focus(); await input.fill("1"); await input.press("Enter");
+  assert.equal(await page.textContent("#addHint"), "Du kan ha opptil 8 linjer. Fjern en først.");
+  assert.equal(await page.locator("#chips .chip").count(), 8);
+});
+
+t("bus map line search: when the line list can't be fetched, live lines and a bare number still work; a failed route is shown", async ({ page, url }) => {
+  const log = await routeSearch(page, { failCatalogue: true });
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  await input.focus();
+  await page.locator("#lineResultsNote", { hasText: "Fikk ikke hentet linjelisten" }).waitFor();
+  await input.fill("tertnes");   // the name from the live feed
+  assert.deepEqual(await resultCodes(page), ["30"]);
+  await input.fill("999");
+  assert.match(await page.locator("#lineResults li").first().innerText(), /Legg til linje 999\s+ikke i trafikk nå/);
+  await input.press("Enter");
+  await page.locator("#chip-999").waitFor();
+  // the route request fails: the chip and the hint say so
+  await page.waitForFunction(() => document.getElementById("chip-999").getAttribute("aria-busy") === "false");
+  assert.match(await page.locator("#chip-999").innerText(), /uten rute/);
+  assert.match(await page.textContent("#addHint"), /^Linje 999 er lagt til, men ruten kunne ikke hentes \(Fikk ikke hentet stoppene \(HTTP 503\)\.\) Bussene vises likevel\.$/);
+  // not asked again on every focus
+  const n = log.jp.filter(b => /authorities/.test(b.query)).length;
+  await input.blur(); await input.focus(); await page.waitForTimeout(200);
+  assert.equal(log.jp.filter(b => /authorities/.test(b.query)).length, n);
+});
+
 t("page: a stale ride from yesterday still scores yesterday's treasures (no pins: last sample's area)", async env => {
   const { page } = env, pos = { lat: 60.3905 };
   await checkInAndConfirm(env, pos);
