@@ -16,6 +16,9 @@
   const isCode = raw => CODE_RE.test(codeOf(raw));
   // A query that is plainly a line number (has a digit), for the «Legg til linje X» fallback row
   const looksLikeNumber = raw => isCode(raw) && /\d/.test(codeOf(raw));
+  // A public code «Mine linjer» can hold as it is: written the way addLine writes it (no lower case,
+  // spaces or hyphens, e.g. NOR's «4 N» or «18-472»), so the chip matches the buses' code
+  const addable = code => typeof code === "string" && CODE_RE.test(code) && codeOf(code) === code;
 
   // One searchable entry per public code
   function prepare({ code, name = "", mode = "bus", id = null }) {
@@ -30,8 +33,9 @@
     const byPc = new Map();
     for (const l of lines || []) {
       const code = String(l?.publicCode ?? "").trim();
-      if (!code || !String(l.id || "").startsWith(`${codespace}:Line:`) || !CODE_RE.test(code.toUpperCase())) continue;
+      if (!addable(code) || !String(l.id || "").startsWith(`${codespace}:Line:`)) continue;
       const cur = byPc.get(code);
+      // id: the first line's (route, trips and deviations ask for one line); the buses' own lineRef wins when one is out
       if (!cur) byPc.set(code, { code, name: String(l.name || "").trim(), mode: l.transportMode || "bus", id: l.id });
       else if (l.name && !cur.name.split(" / ").includes(l.name.trim())) cur.name = cur.name ? `${cur.name} / ${l.name.trim()}` : l.name.trim();
     }
@@ -42,7 +46,7 @@
   // the catalogue could not be fetched). live: Map code -> { n, name }
   function merge(catalogue, live) {
     const out = (catalogue || []).map(prepare), have = new Set(out.map(e => e.code));
-    for (const [code, x] of live || []) if (!have.has(code)) { out.push(prepare({ code, name: x.name || "" })); have.add(code); }
+    for (const [code, x] of live || []) if (!have.has(code) && addable(code)) { out.push(prepare({ code, name: x.name || "" })); have.add(code); }
     return out;
   }
 
@@ -76,5 +80,5 @@
     return hits.slice(0, limit).map(h => ({ ...h.e, score: h.s, live: h.n }));
   }
 
-  globalThis.LineSearch = { keep, ascii, words, codeOf, isCode, looksLikeNumber, prepare, buildCatalogue, merge, search };
+  globalThis.LineSearch = { keep, ascii, words, codeOf, isCode, looksLikeNumber, addable, prepare, buildCatalogue, merge, search };
 })();

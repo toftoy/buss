@@ -95,7 +95,6 @@ h1 { font: 700 26px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-w
   body.searching #panel { position: fixed; inset: 0; max-height: none; z-index: 1200; border-top: 0;
     padding-top: max(12px, env(safe-area-inset-top, 0px)); }
   body.searching #panel > :not(#mylines) { display: none; }
-  body.searching #resetLines { display: none; }
   body.searching .add .cancel { display: block; }
   body.searching #addBtn { display: none; }
 }
@@ -852,6 +851,15 @@ async function fetchLine(id, query) {
   return res.json();
 }
 // A failed route is tried again after a minute (on the next poll), not only after a reload
+// The Entur id of a line, for its route, trips and deviation messages: the lineRef of a bus out on it,
+// else the id saved with the line when it was added, else the region's line list, else the usual
+// pattern. Only Skyss and FRAM follow the pattern; e.g. AtB's line 2 is ATB:Line:2_2.
+function refFor(code) {
+  return [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef
+    || myLines.find(l => l.code === code && typeof l.id === "string")?.id
+    || cat.lines?.find(l => l.code === code)?.id
+    || `${CODESPACE}:Line:${code}`;
+}
 const ROUTE_RETRY_MS = 60 * 1000;
 async function loadRoute(code) {
   const had = routes.get(code);
@@ -859,8 +867,7 @@ async function loadRoute(code) {
   const hit = cachedLine(code);
   if (hit) { routes.set(code, buildRoute(code, hit)); render(); return; }
   routes.set(code, { loading: true });
-  const sample = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef);
-  const id = sample?.line.lineRef || `${CODESPACE}:Line:${code}`;
+  const id = refFor(code);
   let refined = false;
   const quick = fetchLine(id, LINE_QUERY_BASIC).then(json => {
     if (refined || !json.data?.line) return;
@@ -2087,7 +2094,8 @@ function liveCounts(now) {
 const busWord = n => n === 1 ? "buss" : "busser";
 // A just-added line's chip is highlighted for a moment, and says «henter …» until its route is drawn
 const FRESH_MS = 2500;
-let freshLine = null, pendingAdd = null;
+let freshLine = null;
+const pendingAdd = new Set();   // lines just added whose route is still on its way
 function routeState(code) {
   const r = routes.get(code);
   return !r || r.loading ? "loading" : r.error ? "error" : "ok";
@@ -2116,7 +2124,7 @@ function renderChips() {
     b.innerHTML = `${esc(code)}<small>${small}</small>${nAlerts ? `<span class="warn" title="${nAlerts} avvik">!</span>` : ""}`;
     b.onclick = () => {
       active.has(code) ? active.delete(code) : active.add(code); saveLines();
-      if (active.has(code)) { loadRoute(code); if (etLoaded && !etByLine.has(code)) loadTimetables([code]); }
+      if (active.has(code)) { loadRoute(code); if (!etByLine.has(code)) loadTimetables([code]); }
       render();
     };
     const x = document.createElement("button");
@@ -2128,8 +2136,9 @@ function renderChips() {
   }
   if (!myLines.length) { const p = document.createElement("span"); p.className = "hint"; p.textContent = "Ingen linjer valgt. Søk etter en under."; el.appendChild(p); }
   // The route of a just-added line failed: say so (the buses are shown all the same)
-  if (pendingAdd && routeState(pendingAdd) !== "loading") {
-    const code = pendingAdd; pendingAdd = null;
+  for (const code of pendingAdd) {
+    if (routeState(code) === "loading") continue;
+    pendingAdd.delete(code);
     if (isMine(code) && routeState(code) === "error") setHint(`Linje ${code} er lagt til, men ruten kunne ikke hentes (${routes.get(code).error}) Bussene vises likevel.`);
   }
   const others = liveVehicles(now).filter(v => !isMine(v.line?.publicCode)).length;
@@ -2147,28 +2156,30 @@ function saveLines() {
 // Deviation messages for a new line: a moment later, so the route (what the user waits for) goes first
 let situationsTimer = null;
 function scheduleSituations(ms = 3000) { clearTimeout(situationsTimer); situationsTimer = setTimeout(loadSituations, ms); }
-// Returns true when the line is (now) one of «Mine linjer»
-function addLine(raw) {
+// Returns true when the line is (now) one of «Mine linjer». id: its Entur line id, when known
+function addLine(raw, id) {
   const code = LineSearch.codeOf(raw);
   if (!code) return false;
   if (!LineSearch.isCode(code)) { setHint("Skriv bare linjenummeret, for eksempel 3 eller 50E."); return false; }
   if (isMine(code)) {
     setHint(`Linje ${code} er allerede med.`);
-    if (!active.has(code)) { active.add(code); saveLines(); loadRoute(code); if (etLoaded && !etByLine.has(code)) loadTimetables([code]); render(); }
+    if (!active.has(code)) { active.add(code); saveLines(); loadRoute(code); if (!etByLine.has(code)) loadTimetables([code]); render(); }
     return true;
   }
   if (myLines.length >= MAX_LINES) { setHint(`Du kan ha opptil ${MAX_LINES} linjer. Fjern en først.`); return false; }
   const used = new Set(myLines.map(l => l.c));
   const c = [...Array(MAX_LINES).keys()].find(i => !used.has(i));
-  myLines.push({ code, c });
+  // its Entur id goes with it (the line may have no bus out, and the line list is not loaded at startup)
+  const ref = id || [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || cat.lines?.find(l => l.code === code)?.id;
+  myLines.push(ref ? { code, c, id: ref } : { code, c });
   active.add(code);
   persistLines(); lastAlertCodes = lineCodes().join();
   const n = liveCounts(Date.now()).get(code)?.n || 0;   // all buses in the region are already loaded
   setHint(n ? `Linje ${code} lagt til · ${n} ${busWord(n)} på kartet` : `Linje ${code} lagt til · ingen busser ute akkurat nå. Den vises når den kjører.`);
-  freshLine = { code, t: Date.now() }; pendingAdd = code;
+  freshLine = { code, t: Date.now() }; pendingAdd.add(code);
   setTimeout(renderChips, FRESH_MS + 50);
   loadRoute(code);                       // first: the route is what the user is waiting to see
-  if (etLoaded) loadTimetables([code]);  // this line's trips only, merged into what the page has (else the first full load brings them)
+  loadTimetables([code]);   // this line's trips only, merged into what the page has (also while the first full load is on its way: that one was sent without it)
   scheduleSituations();
   render();
   showAdded(code, n);
@@ -2207,18 +2218,29 @@ function removeLine(code) {
 // never blocking the map. Searching is local: nothing is fetched while typing. Until the list is
 // there, or if it fails, the lines in traffic now (and a bare line number) still work.
 const CATALOGUE_KEY = `bb.linecat.${CODESPACE}`, CATALOGUE_MS = 5 * 24 * 3600 * 1000, CATALOGUE_RETRY_MS = 30 * 1000;
-const cat = { lines: null, state: "idle", failedAt: 0 };
+const cachedCatalogue = () => { const c = store.get(CATALOGUE_KEY, null); return c && Array.isArray(c.lines) && c.lines.length && Date.now() - c.t < CATALOGUE_MS ? c.lines : null; };
+// From the cache right away (no request), so line ids are known at startup when it is there
+const cat = { lines: cachedCatalogue(), state: "idle", failedAt: 0, promise: null };
+if (cat.lines) cat.state = "ok";
+const JP_TIMEOUT_MS = 15000;   // a stalled request on mobile data gives up, and can be tried again
 async function jpQuery(query) {
-  const res = await fetch(JOURNEY_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query }) });
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), JP_TIMEOUT_MS);
+  let res;
+  try { res = await fetch(JOURNEY_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query }), signal: ctl.signal }); }
+  catch (e) { throw ctl.signal.aborted ? new Error("tidsavbrudd") : e; }
+  finally { clearTimeout(timer); }
   if (!res.ok) throw new Error("HTTP " + res.status);
   const json = await res.json();
   if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
   return json.data || {};
 }
-async function loadCatalogue() {
-  if (cat.lines || cat.state === "loading" || (cat.state === "error" && Date.now() - cat.failedAt < CATALOGUE_RETRY_MS)) return;
-  const c = store.get(CATALOGUE_KEY, null);
-  if (c && Array.isArray(c.lines) && c.lines.length && Date.now() - c.t < CATALOGUE_MS) { cat.lines = c.lines; cat.state = "ok"; updateResults(); return; }
+function loadCatalogue() {
+  if (cat.lines || cat.state === "loading" || (cat.state === "error" && Date.now() - cat.failedAt < CATALOGUE_RETRY_MS)) return cat.promise;
+  const c = cachedCatalogue();
+  if (c) { cat.lines = c; cat.state = "ok"; updateResults(); return null; }
+  return cat.promise = fetchCatalogue();
+}
+async function fetchCatalogue() {
   cat.state = "loading"; updateResults();
   try {
     const ids = ((await jpQuery("{ authorities { id } }")).authorities || []).map(a => a.id).filter(id => String(id).startsWith(`${CODESPACE}:`));
@@ -2231,7 +2253,8 @@ async function loadCatalogue() {
   updateResults();
 }
 const MODE_NAME = { tram: "Bybane", water: "Båt", rail: "Tog", metro: "T-bane", coach: "Ekspressbuss", funicular: "Bane", cableway: "Bane" };
-const srch = { open: false, rows: [], sel: -1, entries: null, entriesKey: "" };
+// sel: index of the highlighted row; selCode: its line, so the highlight stays on that line when rows reorder
+const srch = { open: false, rows: [], sel: -1, selCode: null, entries: null, entriesKey: "" };
 const searchEl = document.getElementById("addLine"), resWrap = document.getElementById("lineResultsWrap");
 const resList = document.getElementById("lineResults"), resNote = document.getElementById("lineResultsNote");
 function searchEntries(counts) {
@@ -2281,7 +2304,8 @@ function updateResults() {
   if (q && !rows.length) notes.push(`Fant ingen linje som passer «${esc(q)}».`);
   if (cat.state === "error" && !cat.lines) notes.push("Fikk ikke hentet linjelisten. Søker blant linjene i trafikk nå.");
   resNote.innerHTML = notes.join(" ");
-  srch.rows = rows; if (srch.sel >= rows.length) srch.sel = -1;
+  srch.rows = rows; srch.sel = srch.selCode == null ? -1 : rows.findIndex(r => r.code === srch.selCode);
+  if (srch.sel < 0) srch.selCode = null;
   resList.innerHTML = rows.map((r, i) => rowHtml(r, i, counts)).join("");
   markSel(false);
   fitResults();
@@ -2289,6 +2313,7 @@ function updateResults() {
 // Each 10 s render: only the counts change, in place (the list doesn't jump while you type)
 function refreshResultCounts(counts) {
   if (!srch.open) return;
+  if (!srch.rows.length && !searchEl.value.trim()) return updateResults();   // opened before the first poll: suggestions now
   for (const li of resList.children) {
     const r = srch.rows[+li.dataset.i]; if (!r) continue;
     const m = li.querySelector(".lmeta"), html = metaHtml(r, counts);
@@ -2296,6 +2321,7 @@ function refreshResultCounts(counts) {
   }
 }
 function markSel(scroll = true) {
+  srch.selCode = srch.rows[srch.sel]?.code ?? null;
   for (const li of resList.children) li.setAttribute("aria-selected", +li.dataset.i === srch.sel);
   const cur = srch.sel >= 0 ? document.getElementById("lr-" + srch.sel) : null;
   if (cur) { searchEl.setAttribute("aria-activedescendant", cur.id); if (scroll) cur.scrollIntoView({ block: "nearest" }); }
@@ -2319,19 +2345,20 @@ function openResults() {
 function closeResults() {
   if (!srch.open) return;
   document.body.classList.remove("searching");
-  srch.open = false; srch.sel = -1; resWrap.hidden = true;
+  srch.open = false; srch.sel = -1; srch.selCode = null; resWrap.hidden = true;
   searchEl.setAttribute("aria-expanded", "false"); searchEl.removeAttribute("aria-activedescendant");
 }
 function pick(r) {
   if (isMine(r.code) && active.has(r.code)) { setHint(`Linje ${r.code} er allerede med.`); return; }
-  if (!addLine(r.code)) return;
+  if (!addLine(r.code, r.id)) return;
   searchEl.value = ""; closeResults();
   searchEl.blur();   // the keyboard goes away, so the chip and the map can be seen
   revealAdded(LineSearch.codeOf(r.code));   // the panel is a bottom sheet again
 }
 searchEl.addEventListener("pointerdown", () => loadCatalogue());   // a head start before focus
 searchEl.addEventListener("focus", () => { loadCatalogue(); openResults(); });
-searchEl.addEventListener("input", () => { srch.sel = -1; setHint(""); openResults(); });
+searchEl.addEventListener("input", () => { srch.sel = -1; srch.selCode = null; setHint(""); openResults(); });
+searchEl.addEventListener("click", () => { if (!srch.open) openResults(); });   // back after Escape, with the field still focused
 searchEl.addEventListener("keydown", e => {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
@@ -2342,22 +2369,33 @@ searchEl.addEventListener("keydown", e => {
   } else if (e.key === "Escape" && srch.open) { e.preventDefault(); e.stopPropagation(); closeResults(); }
 });
 // Enter / «Legg til»: the highlighted row, else an exact line number or the only match
-document.getElementById("addForm").onsubmit = e => {
-  e.preventDefault();
+document.getElementById("addForm").onsubmit = e => { e.preventDefault(); submitSearch(); };
+async function submitSearch() {
   if (srch.open && srch.rows[srch.sel]) return pick(srch.rows[srch.sel]);
   const q = searchEl.value.trim(); if (!q) return;
-  const rows = resultsFor(q, liveCounts(Date.now()));
+  let rows = resultsFor(q, liveCounts(Date.now()));
+  // While the line list is on its way, only an exact number is sure: wait for the list for the rest
+  if (cat.state === "loading" && !rows.some(r => r.score === 0) && cat.promise) {
+    setHint("Henter linjelisten …");
+    await cat.promise;
+    if (searchEl.value.trim() !== q) return;
+    setHint("");
+    rows = resultsFor(q, liveCounts(Date.now()));
+  }
   const choice = rows.find(r => r.score === 0) || (rows.length === 1 ? rows[0] : null) || (!cat.lines && rows.find(r => r.fallback));
   if (choice) return pick(choice);
   if (!rows.length) { setHint(`Fant ingen linje som passer «${q}». Skriv et linjenummer, for eksempel 3 eller 50E, eller et sted.`); return; }
   openResults(); srch.sel = 0; markSel();
   setHint(`${rows.length} linjer passer. Trykk på den du vil ha.`);
-};
+}
 document.getElementById("searchCancel").onclick = () => { searchEl.value = ""; closeResults(); searchEl.blur(); };
 resList.addEventListener("mousedown", e => e.preventDefault());   // a click on a row keeps the field's focus
 resList.addEventListener("click", e => { const li = e.target.closest("li[data-i]"); const r = li && srch.rows[+li.dataset.i]; if (r) pick(r); });
-document.addEventListener("pointerdown", e => { if (srch.open && !e.target.closest?.("#addForm, #lineResultsWrap")) closeResults(); });
-searchEl.addEventListener("blur", e => { if (srch.open && e.relatedTarget && !e.relatedTarget.closest?.("#addForm, #lineResultsWrap")) closeResults(); });
+// Close on a click elsewhere. Not on pointerdown: the list (and on a phone the whole search screen)
+// would go away under the finger and the tap land on whatever moved there. Chips, × and
+// «Tilbakestill» are part of the search and simply do their job.
+document.addEventListener("click", e => { if (srch.open && e.target.isConnected && !e.target.closest?.("#mylines")) closeResults(); }, true);
+searchEl.addEventListener("blur", e => { if (srch.open && e.relatedTarget && !e.relatedTarget.closest?.("#mylines")) closeResults(); });
 window.visualViewport?.addEventListener("resize", fitResults);
 function renderList(now) {
   const list = document.getElementById("list");
@@ -2567,7 +2605,6 @@ function isCurrent(sit, now) {
 async function loadSituations() {
   const codes = lineCodes();
   if (!codes.length) { alertsByLine = new Map(); alertsLoaded = true; renderAlerts(); renderChips(); return; }
-  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const query = `{ ${codes.map((c, i) => `l${i}: line(id: ${JSON.stringify(refFor(c))}) { publicCode ${SITUATION_FIELDS} }`).join("\n")} }`;
   try {
     const res = await fetch(JOURNEY_URL, {
@@ -2662,10 +2699,10 @@ function wantedEt() {
   return codes;
 }
 // All the lines (each minute), or only some (a line just added or shown), merged into etByLine
-async function loadTimetables(only) {
+const ET_RETRY_MS = 5000;
+async function loadTimetables(only, retried = false) {
   const want = wantedEt(), codes = only ? only.filter(c => want.includes(c)) : want;
   if (!codes.length) { if (!only) { etByLine = new Map(); etLoaded = true; indexTrips(); render(); } return; }
-  const refFor = code => [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
   const query = `{ ${codes.map((c, i) => `t${i}: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(refFor(c))}) { ${TIMETABLE_FIELDS} }`).join("\n")} }`;
   try {
     const res = await fetch(VEHICLES_URL, {
@@ -2682,7 +2719,12 @@ async function loadTimetables(only) {
     for (const [c, list] of etByLine) if (!got.has(c) && (only || still.includes(c))) next.set(c, list);
     for (const [c, list] of got) if (still.includes(c)) next.set(c, list);   // not a line removed meanwhile
     etByLine = next; if (!only) etError = null;
-  } catch (e) { if (!only) etError = e.message; }
+  } catch (e) {
+    if (!only) etError = e.message;
+    // one line's trips (just added or shown): try once more, then say so (the minute refresh tries again)
+    else if (!retried) setTimeout(() => loadTimetables(only, true), ET_RETRY_MS);
+    else { const lost = only.filter(c => wantedEt().includes(c) && !etByLine.has(c)); if (lost.length) setHint(`Fikk ikke hentet avgangene for linje ${lost.join(", ")} (${e.message}). Prøver igjen om litt.`); }
+  }
   if (!only) etLoaded = true;
   indexTrips();
   render();
@@ -2811,7 +2853,7 @@ async function loadExtraEt(code) {
   const cached = extraEt.get(code);
   if (cached && Date.now() - cached.t < TIMETABLES_MS) return;
   extraEt.set(code, { t: Date.now(), journeys: cached?.journeys || [], loading: true });
-  const ref = [...vehicles.values()].find(v => v.line?.publicCode === code && v.line?.lineRef)?.line.lineRef || `${CODESPACE}:Line:${code}`;
+  const ref = refFor(code);
   try {
     const res = await fetch(VEHICLES_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
       body: JSON.stringify({ query: `{ t0: timetables(codespaceId: "${CODESPACE}", lineRef: ${JSON.stringify(ref)}) { ${TIMETABLE_FIELDS} } }` }) });

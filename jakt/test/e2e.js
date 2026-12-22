@@ -652,18 +652,21 @@ t("bus map: «Del denne bussen» asks «Hvor går du av?» and the link carries 
 
 // --- bus map «Mine linjer» search: live lines 30 (2 buses), 300 (far north, in Knarvik), 5 and 12 ---
 // opts.failCatalogue: Journey Planner refuses everything (catalogue and routes)
-async function routeSearch(page, { failCatalogue = false } = {}) {
+// opts.ids: catalogue ids that don't follow SKY:Line:<code> · opts.failEt: lineRefs whose trips can't be fetched
+// log.catHold: a promise the catalogue's lines request waits for
+async function routeSearch(page, { failCatalogue = false, ids = {}, failEt = [] } = {}) {
   await page.route(/tile\.openstreetmap|fonts\.g|cdnjs|unpkg/, r => r.abort());   // registered first: later routes win
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
   await page.route("**/overpass-api.de/**", r => r.fulfill({ json: { elements: [] } }));
-  const log = { jp: [], et: [], hold: null };
+  const log = { jp: [], et: [], hold: null, catHold: null };
   const bus = (id, code, name, lat, lon) => ({ vehicleId: id, destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
     line: { lineRef: "SKY:Line:" + code, publicCode: code, lineName: name }, location: { latitude: lat, longitude: lon } });
   await page.route("**/realtime/v2/vehicles/graphql", r => {
     const q = JSON.parse(r.request().postData()).query;
     if (q.includes("timetables(")) {
       log.et.push(q);
+      if (failEt.some(ref => q.includes(`"${ref}"`))) return r.fulfill({ status: 503, body: "busy" });
       const data = {}; for (const [, alias] of q.matchAll(/(t\d+): timetables\(/g)) data[alias] = [];
       return r.fulfill({ json: { data } });
     }
@@ -672,7 +675,7 @@ async function routeSearch(page, { failCatalogue = false } = {}) {
   });
   const catalogue = [["3", "Støbotn - Vadmyra"], ["5", "Sletten - Fyllingsdalen terminal"], ["12", "Lyshovden - Sentrum"], ["30", "Tertnes - Åsane terminal"],
     ["31", "Ulset - Åsane terminal"], ["300", "Knarvik-Åsane-Bergen"], ["1", "Bergen lufthavn Flesland - Byparken"]]
-    .map(([c, name]) => ({ id: "SKY:Line:" + c, publicCode: c, name, transportMode: c === "1" ? "tram" : "bus" }))
+    .map(([c, name]) => ({ id: ids[c] || "SKY:Line:" + c, publicCode: c, name, transportMode: c === "1" ? "tram" : "bus" }))
     .concat([{ id: "SKY:FlexibleLine:x", publicCode: "Skyss Bestilling", name: "Åsane bestilling", transportMode: "bus" }]);
   await page.route("**/journey-planner/v3/graphql", async r => {
     const b = JSON.parse(r.request().postData());
@@ -681,6 +684,7 @@ async function routeSearch(page, { failCatalogue = false } = {}) {
     if (b.query.includes("authorities { id }")) return r.fulfill({ json: { data: { authorities: [{ id: "ATB:Authority:2" }, { id: "SKY:Authority:SKY" }] } } });
     if (b.query.includes("lines(authorities:")) {
       assert.match(b.query, /lines\(authorities: \["SKY:Authority:SKY"\]\)/);   // only the region's operators
+      if (log.catHold) await log.catHold;
       return r.fulfill({ json: { data: { lines: catalogue } } });
     }
     if (b.variables?.id) {
@@ -827,6 +831,106 @@ t("bus map line search: when the line list can't be fetched, live lines and a ba
   const n = log.jp.filter(b => /authorities/.test(b.query)).length;
   await input.blur(); await input.focus(); await page.waitForTimeout(200);
   assert.equal(log.jp.filter(b => /authorities/.test(b.query)).length, n);
+});
+
+t("bus map line search: on a phone, a chip, its × and «Tilbakestill» work while the search is open", async ({ page, url }) => {
+  await routeSearch(page);
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  await page.evaluate(() => { for (const c of ["30", "300", "5", "31"]) addLine(c); });
+  await input.click(); await page.waitForFunction(() => cat.state === "ok");
+  await input.fill("åsane");
+  assert.equal(await page.evaluate(() => document.body.classList.contains("searching")), true);
+  const chips = () => page.$$eval("#chips .chip", l => l.map(c => c.id.slice(5)));
+  // × removes the line; the search stays open and its rows say the line is no longer added
+  await page.locator(".rm[aria-label='Fjern linje 30']").click();
+  assert.deepEqual(await chips(), ["5", "12", "19", "26", "27", "31", "300"]);
+  assert.ok(await page.locator("#lineResultsWrap").isVisible());
+  assert.doesNotMatch(await page.locator("#lineResults li", { hasText: "Tertnes" }).innerText(), /Lagt til/);
+  // a chip hides its line
+  await page.locator("#chip-5").click();
+  assert.equal(await page.locator("#chip-5").getAttribute("aria-pressed"), "false");
+  // «Tilbakestill»
+  await page.getByRole("button", { name: /Tilbakestill/ }).click();
+  assert.deepEqual(await chips(), ["12", "19", "26", "27"]);
+  // Escape closes; a tap on the field (still focused) opens it again
+  await input.press("Escape");
+  assert.equal(await page.locator("#lineResultsWrap").isVisible(), false);
+  await input.click();
+  assert.ok(await page.locator("#lineResultsWrap").isVisible());
+  // a tap on the map side (search closed first with «Avbryt») does not reach the search
+  await page.getByRole("button", { name: "Avbryt" }).click();
+  assert.equal(await page.evaluate(() => document.body.classList.contains("searching")), false);
+}, PHONE);
+
+t("bus map line search: a line with no bus out uses its id from the line list, kept with the line across reloads", async ({ page, url }) => {
+  const log = await routeSearch(page, { ids: { "31": "SKY:Line:31_7" } });
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  await input.focus(); await page.waitForFunction(() => cat.state === "ok");
+  await input.fill("ulset");
+  await page.locator("#lineResults li", { hasText: "Ulset" }).click();
+  await page.locator("#chip-31").waitFor();
+  await expectSoon(async () => log.et.some(q => q.includes('"SKY:Line:31_7"')));
+  assert.ok(routeAsks(log).includes("SKY:Line:31_7"), "route: " + routeAsks(log));
+  assert.ok(!routeAsks(log).includes("SKY:Line:31"));
+  await expectSoon(async () => log.jp.some(b => /situations/.test(b.query) && b.query.includes('"SKY:Line:31_7"')), 5000);
+  assert.deepEqual(await page.evaluate(() => myLines.find(l => l.code === "31")), { code: "31", c: 4, id: "SKY:Line:31_7" });
+  // after a reload, without the line list or a cached route, the saved id is used
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (/^bb\.(linecat|route)\./.test(k)) localStorage.removeItem(k); });
+  log.et.length = 0; log.jp.length = 0;
+  await page.reload(); await mapReady(page);
+  assert.ok(routeAsks(log).includes("SKY:Line:31_7") && !routeAsks(log).includes("SKY:Line:31"), "route after reload: " + routeAsks(log));
+  assert.ok(log.et.some(q => q.includes('"SKY:Line:31_7"')));
+});
+
+t("bus map line search: while the line list loads, the highlight stays on its line and Enter waits for the list", async ({ page, url }) => {
+  const log = await routeSearch(page);
+  let release; log.catHold = new Promise(r => { release = r; });
+  await page.goto(url + "index.html"); await mapReady(page);
+  const input = page.locator("#addLine");
+  await input.focus();
+  await page.locator("#lineResultsNote", { hasText: "Henter linjelisten" }).waitFor();
+  await input.fill("3");
+  await input.press("ArrowDown");
+  assert.match(await page.locator("#lineResults li[aria-selected=true]").innerText(), /^30/);
+  release();
+  await page.waitForFunction(() => cat.state === "ok");
+  assert.equal((await resultCodes(page))[0], "3");   // the rows reordered under the highlight…
+  assert.match(await page.locator("#lineResults li[aria-selected=true]").innerText(), /^30\b/);   // …which stayed on 30
+  await input.press("Enter");
+  await page.locator("#chip-30").waitFor();
+  assert.equal(await page.locator("#chip-3").count(), 0);
+  // Enter on a place known only from the list: it waits for the list (no «Fant ingen»)
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.reload(); await mapReady(page);
+  log.catHold = new Promise(r => { release = r; });
+  await input.focus(); await page.waitForFunction(() => cat.state === "loading");
+  await input.fill("ulset"); await input.press("Enter");
+  assert.equal(await page.textContent("#addHint"), "Henter linjelisten …");
+  release();
+  await page.locator("#chip-31").waitFor();
+});
+
+t("bus map line search: a line's trips that fail are tried again, then the hint says so", async ({ page, url }) => {
+  const log = await routeSearch(page, { failEt: ["SKY:Line:300"] });
+  await page.goto(url + "index.html"); await mapReady(page);
+  const et0 = log.et.length;
+  await page.evaluate(() => addLine("300"));
+  await page.locator("#addHint", { hasText: "Fikk ikke hentet avgangene for linje 300 (HTTP 503). Prøver igjen om litt." }).waitFor({ timeout: 9000 });
+  assert.equal(log.et.length - et0, 2, "one retry");
+});
+
+t("bus map line search: the empty-field suggestions appear when the first positions arrive", async ({ page, url }) => {
+  await routeSearch(page);
+  let releaseVehicles; const gate = new Promise(r => { releaseVehicles = r; });
+  await page.route("**/realtime/v2/vehicles/graphql", async r => { if (!JSON.parse(r.request().postData()).query.includes("timetables(")) await gate; r.fallback(); });
+  await page.goto(url + "index.html");
+  await page.locator("#addLine").focus();
+  await page.waitForFunction(() => cat.state === "ok");   // the list is in, but no bus yet: nothing to suggest
+  assert.equal(await page.locator("#lineResults li").count(), 0);
+  releaseVehicles();
+  await page.locator("#lineResults li").first().waitFor();
 });
 
 t("page: a stale ride from yesterday still scores yesterday's treasures (no pins: last sample's area)", async env => {

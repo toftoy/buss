@@ -51,6 +51,13 @@ test("search by place: word starts, case and accents ignored, æøå kept but «
   assert.deepEqual(codes(""), []);
 });
 
+test("merge / buildCatalogue skip codes a chip can't hold as written («4 N», «18-472», «50e»)", () => {
+  const live = new Map([["4 N", { n: 1, name: "Nattbuss" }], ["18-472", { n: 1, name: "X" }], ["50e", { n: 1, name: "Y" }], ["7", { n: 2, name: "Z" }]]);
+  assert.deepEqual(LS.merge([], live).map(e => e.code), ["7"]);
+  assert.deepEqual(LS.buildCatalogue([{ id: "NOR:Line:1", publicCode: "4 N", name: "a" }, { id: "NOR:Line:2", publicCode: "9", name: "b" }], "NOR").map(l => l.code), ["9"]);
+  assert.ok(LS.addable("50E") && !LS.addable("50e") && !LS.addable("4 N"));
+});
+
 test("isCode / looksLikeNumber", () => {
   assert.ok(LS.isCode("50e") && LS.isCode(" 3 "));
   assert.ok(!LS.isCode("Åsane terminal"));
