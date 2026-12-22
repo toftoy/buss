@@ -1,0 +1,80 @@
+// Line search for «Mine linjer» on the bus map (index.html). Pure functions, no network: the page
+// hands in the region's line catalogue (Journey Planner) and the lines seen in live traffic.
+// Classic script (like regions.js) so the page can load it without modules; the tests import it
+// for its side effect and use globalThis.LineSearch.
+(() => {
+  // Lower case, accents dropped (é → e), but æ, ø and å kept: they are letters of their own in
+  // Norwegian. The ASCII form (æ → ae, ø → o, å → a) lets «asane» find «Åsane».
+  const keep = s => String(s ?? "").normalize("NFC").toLowerCase()
+    .replace(/[^æøå]/gu, ch => ch.normalize("NFD").replace(/\p{M}/gu, ""));
+  const ascii = s => keep(s).replace(/æ/g, "ae").replace(/ø/g, "o").replace(/å/g, "a");
+  const words = s => keep(s).split(/[^a-z0-9æøå]+/).filter(Boolean);
+  const byCode = (a, b) => String(a).localeCompare(String(b), "nb", { numeric: true });
+  // What a line number looks like: «3», «50E», «N30»
+  const CODE_RE = /^[0-9A-ZÆØÅ]{1,6}$/;
+  const codeOf = raw => String(raw ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  const isCode = raw => CODE_RE.test(codeOf(raw));
+  // A query that is plainly a line number (has a digit), for the «Legg til linje X» fallback row
+  const looksLikeNumber = raw => isCode(raw) && /\d/.test(codeOf(raw));
+
+  // One searchable entry per public code
+  function prepare({ code, name = "", mode = "bus", id = null }) {
+    const w = words(name);
+    return { code, name, mode, id, words: w, ascii: w.map(ascii), lcode: code.toLowerCase() };
+  }
+
+  // Journey Planner `lines` → entries. Only the region's ordinary lines (`${codespace}:Line:`): the
+  // flexible ones («Skyss Bestilling») have no line number to follow. Lines sharing a public code
+  // (some regions have several «12») become one entry, as «Mine linjer» goes by public code.
+  function buildCatalogue(lines, codespace) {
+    const byPc = new Map();
+    for (const l of lines || []) {
+      const code = String(l?.publicCode ?? "").trim();
+      if (!code || !String(l.id || "").startsWith(`${codespace}:Line:`) || !CODE_RE.test(code.toUpperCase())) continue;
+      const cur = byPc.get(code);
+      if (!cur) byPc.set(code, { code, name: String(l.name || "").trim(), mode: l.transportMode || "bus", id: l.id });
+      else if (l.name && !cur.name.split(" / ").includes(l.name.trim())) cur.name = cur.name ? `${cur.name} / ${l.name.trim()}` : l.name.trim();
+    }
+    return [...byPc.values()].sort((a, b) => byCode(a.code, b.code));
+  }
+
+  // Catalogue entries plus lines seen in traffic that the catalogue lacks (or all of them, when
+  // the catalogue could not be fetched). live: Map code -> { n, name }
+  function merge(catalogue, live) {
+    const out = (catalogue || []).map(prepare), have = new Set(out.map(e => e.code));
+    for (const [code, x] of live || []) if (!have.has(code)) { out.push(prepare({ code, name: x.name || "" })); have.add(code); }
+    return out;
+  }
+
+  // 0 exact line number · 1 line number starts with it · 2 every word starts a word of the name
+  // (or is the number) · 3 the same, but a word only inside one (compound names) · -1 no match
+  function score(e, q) {
+    if (q.code && e.code.toUpperCase() === q.code) return 0;
+    if (q.code && e.code.toUpperCase().startsWith(q.code)) return 1;
+    if (!q.words.length) return -1;
+    let inside = false;
+    for (const w of q.words) {
+      if (e.lcode === w || (w.length < e.lcode.length && e.lcode.startsWith(w) && /\d/.test(w))) continue;
+      const list = /[æøå]/.test(w) ? e.words : e.ascii;
+      if (list.some(x => x.startsWith(w))) continue;
+      if (w.length >= 3 && list.some(x => x.includes(w))) { inside = true; continue; }
+      return -1;
+    }
+    return inside ? 3 : 2;
+  }
+
+  // entries: from merge(). liveCount: Map code -> number of buses in traffic now.
+  // Best first; among equals the lines in traffic now, then shorter numbers, then by number.
+  function search(entries, raw, { liveCount = new Map(), limit = 40 } = {}) {
+    const text = String(raw ?? "").trim();
+    if (!text) return [];
+    const code = codeOf(text);
+    const q = { code: CODE_RE.test(code) ? code : null, words: words(text) };
+    const hits = [];
+    for (const e of entries) { const s = score(e, q); if (s >= 0) hits.push({ e, s, n: liveCount.get(e.code) || 0 }); }
+    hits.sort((a, b) => a.s - b.s || (b.n > 0) - (a.n > 0) || (a.s === 1 ? a.e.code.length - b.e.code.length : 0) || byCode(a.e.code, b.e.code));
+    return hits.slice(0, limit).map(h => ({ ...h.e, score: h.s, live: h.n }));
+  }
+
+  globalThis.LineSearch = { keep, ascii, words, codeOf, isCode, looksLikeNumber, prepare, buildCatalogue, merge, search };
+})();
