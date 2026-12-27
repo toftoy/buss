@@ -12,7 +12,7 @@ import { exploredModel, geoFromRides, addToGeo, liveExplored, exploredCells, cov
 import { glAvailable, createGlMap } from "./map-gl.js";
 import { createLeafletMap } from "./map-leaflet.js";
 import { lightOf, lightsOf, chipOf } from "./ambience.js";
-import { stepTrails, trailFeatures, trailSig, nearTo } from "./trails.js";
+import { TRAILS, stepTrails, trailFeatures, trailSig, nearTo } from "./trails.js";
 
 const POLL_MS = Number(new URLSearchParams(location.search).get("poll")) || 10000;
 const WEEK = 7 * 86400000;
@@ -351,7 +351,7 @@ const checkInLabel = () => blocked() ? "Jeg er på trikken eller T-banen" : rail
 async function checkIn() {
   const b = blocked();   // Oslo: no bus positions, rail only
   if (!me) { showStart("Spillet trenger posisjonen din for å se hvilken buss du er på. Tillat posisjon for siden og prøv igjen."); return; }
-  const [vs, deps] = await Promise.all([b ? [] : fetchVehicles(codespace()).catch(() => []), railDepartures(me, Date.now())]);
+  const [vs, deps] = await Promise.all([b ? [] : fetchVehicles(codespace(), fetch, cellBox(cellOf(me))).catch(() => []), railDepartures(me, Date.now())]);
   vehicles = vs;
   const list = b ? [] : candidates(me, vehicles, myHeading, Date.now());
   // a rail line that does send positions (AtB's tram) is checked in on as a bus, above
@@ -581,6 +581,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) ambi
 // 15 s while the game map shows, zoomed in to the town, and the player has touched it in the last 2 min.
 // Nothing while hidden, in zen, idle, or on a bus ride (that poll feeds the trails already).
 const lookCentre = () => viewBounds ? { lat: (viewBounds.minLat + viewBounds.maxLat) / 2, lon: (viewBounds.minLon + viewBounds.maxLon) / 2 } : me;
+const TRAIL_AGE_S = TRAILS.MAX_AGE_MS / 1000;   // a bus silent for longer has no trail left anyway
 async function nearbyTrails() {
   if (nearbyBusy || (ride && ride.kind !== "rail") || document.hidden || !zen.hidden || mv.kind !== "gl" || blocked()) return;
   if (mv.getZoom() < NEARBY_MINZOOM || (!ride && performance.now() - lookedAt > NEARBY_IDLE_MS)) return;
@@ -588,7 +589,7 @@ async function nearbyTrails() {
   if (!c || performance.now() - nearbyAt < NEARBY_MS - 1000) return;
   nearbyAt = performance.now(); nearbyBusy = true;
   try {
-    const vs = await fetchVehicles(region().id, fetch, cellBox(cellOf(c)));
+    const vs = await fetchVehicles(region().id, fetch, cellBox(cellOf(c)), { maxAgeS: TRAIL_AGE_S });
     if (ride && ride.kind !== "rail") return;   // a bus ride started meanwhile: its poll feeds the trails
     trails = stepTrails(trails, vs, Date.now(), { near: nearTo(ride?.at || me || c, viewBounds) });
     drawTrails();
@@ -705,7 +706,10 @@ async function pollOnce() {
   // Rail without positions: no vehicle request at all, the phone's own fix is followed along the route
   const rail = ride.kind === "rail";
   if (rail) loadRailTunnels(freshMe());
-  else try { vehicles = await fetchVehicles(codespace()); } catch { vehicles = null; }
+  // The ride's bus, and (for the trails) the ones that have moved lately in the grid cell the bus is in.
+  // In zen the screen is black: only the ride's bus
+  const dark = !zen.hidden, near = lastBus || me;
+  if (!rail) try { vehicles = await fetchVehicles(codespace(), fetch, near ? cellBox(cellOf(near)) : null, { maxAgeS: TRAIL_AGE_S, own: ride.vehicleId, onlyOwn: dark }); } catch { vehicles = null; }
   if (!ride || ride.state === "ended") return;   // another poll ended the ride while we waited
   const bus = !rail && vehicles ? vehicles.find(v => v.vehicleId === ride.vehicleId) || null : null;
   // First sample after the page was hidden: the stretch passed meanwhile gets no zen bonus (spec)
@@ -717,7 +721,7 @@ async function pollOnce() {
   if (rail ? ride.at : bus) lastBus = rail ? ride.at : bus;
   // the other buses from the same list: no request of their own (a rail ride polls no vehicles: the
   // nearby-trails loop feeds them then)
-  if (!rail) { trails = stepTrails(trails, vehicles, Date.now(), { skip: ride.vehicleId, near: nearTo(lastBus || me, viewBounds) }); drawTrails(); }
+  if (!rail) { trails = stepTrails(trails, dark ? null : vehicles, Date.now(), { skip: ride.vehicleId, near: nearTo(lastBus || me, viewBounds) }); drawTrails(); }
   await store.setActive(ride);
   if (!ride) return;   // «Gå av» while saving
   if (ride.state === "ended") return finish(ride);

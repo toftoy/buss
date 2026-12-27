@@ -33,15 +33,22 @@ export function parseVehicles(json) {
     sj: v.serviceJourney?.id || null, updated: Date.parse(v.lastUpdated) || Date.now()
   }));
 }
-// Always one codespace: the whole national feed is far too much data for a phone
+// Always one codespace: the whole national feed is far too much data for a phone (and the vehicle API
+// does not compress its answers).
 // `bbox` (optional): only the vehicles in that box, e.g. a grid cell (~20 km: a third of the data in Bergen)
-export async function fetchVehicles(codespace = "SKY", fetchImpl = fetch, bbox = null) {
+// `maxAgeS`: only the ones that have reported in the last so many seconds
+// `own`: a vehicle id wanted whatever its place and age (the ride's bus) · `onlyOwn`: nothing but that one
+export async function fetchVehicles(codespace = "SKY", fetchImpl = fetch, bbox = null, { maxAgeS = null, own = null, onlyOwn = false } = {}) {
   if (!/^[A-Z]{3}$/.test(codespace)) throw new Error("ugyldig område " + codespace);
   const box = bbox && [bbox.minLat, bbox.minLon, bbox.maxLat, bbox.maxLon].every(Number.isFinite)
     ? `, boundingBox: { minLat: ${bbox.minLat}, minLon: ${bbox.minLon}, maxLat: ${bbox.maxLat}, maxLon: ${bbox.maxLon} }` : "";
-  const q = `{ vehicles(codespaceId: "${codespace}"${box}) { vehicleId destinationName bearing lastUpdated vehicleStatus
-    serviceJourney { id } line { lineRef publicCode } location { latitude longitude } } }`;
-  return parseVehicles(await gql(VEHICLES_URL, q, {}, fetchImpl));
+  const age = Number.isFinite(maxAgeS) ? `, maxDataAge: "PT${Math.ceil(maxAgeS)}S"` : "";
+  const sel = `{ vehicleId destinationName bearing lastUpdated vehicleStatus
+    serviceJourney { id } line { lineRef publicCode } location { latitude longitude } }`;
+  const mine = own ? `vehicles(codespaceId: "${codespace}", vehicleId: ${JSON.stringify(own)}) ${sel}` : "";
+  const q = own && onlyOwn ? `{ ${mine} }` : `{ vehicles(codespaceId: "${codespace}"${box}${age}) ${sel}${mine ? ` own: ${mine}` : ""} }`;
+  const { data } = await gql(VEHICLES_URL, q, {}, fetchImpl);
+  return parseVehicles({ data: { vehicles: [...(data?.vehicles || []), ...(data?.own || [])] } });
 }
 
 // Route variants of a line. Variants with under 15 % of the busiest variant's trips are detours.

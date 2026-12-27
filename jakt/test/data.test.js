@@ -85,6 +85,12 @@ test("fetchVehicles asks for one codespace only (SKY by default)", async () => {
   assert.match(queries[1], /vehicles\(codespaceId: "ATB"\)/);
   await assert.rejects(fetchVehicles('X") { x } #', fake));
   assert.equal(queries.length, 2);
+  // the ride's bus whatever its age, the others only when they have reported lately; in zen nothing but the bus
+  await fetchVehicles("SKY", fake, { minLat: 60, minLon: 5, maxLat: 61, maxLon: 6 }, { maxAgeS: 180, own: "B1" });
+  assert.match(queries[2], /boundingBox: \{ minLat: 60, .*maxDataAge: "PT180S"/);
+  assert.match(queries[2], /own: vehicles\(codespaceId: "SKY", vehicleId: "B1"\)/);
+  await fetchVehicles("SKY", fake, null, { own: "B1", onlyOwn: true });
+  assert.equal(queries[3].match(/vehicles\(/g).length, 1); assert.match(queries[3], /^\{ vehicles\(codespaceId: "SKY", vehicleId: "B1"\)/);
 });
 
 test("parsePatterns measures distances along the route right in Tromsø (local projection)", () => {

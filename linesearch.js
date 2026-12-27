@@ -21,25 +21,30 @@
   const addable = code => typeof code === "string" && CODE_RE.test(code) && codeOf(code) === code;
 
   // One searchable entry per public code
-  function prepare({ code, name = "", mode = "bus", id = null }) {
+  function prepare({ code, name = "", mode = "bus", id = null, stops = null }) {
     const w = words(name);
-    return { code, name, mode, id, words: w, ascii: w.map(ascii), lcode: code.toLowerCase() };
+    return { code, name, mode, id, stops, words: w, ascii: w.map(ascii), lcode: code.toLowerCase() };
   }
 
   // Journey Planner `lines` → entries. Only the region's ordinary lines (`${codespace}:Line:`): the
   // flexible ones («Skyss Bestilling») have no line number to follow. Lines sharing a public code
   // (some regions have several «12») become one entry, as «Mine linjer» goes by public code.
+  // Each line's stops are kept as numbers into one shared list of names: { lines, stops }.
   function buildCatalogue(lines, codespace) {
-    const byPc = new Map();
+    const byPc = new Map(), stops = [], stopNo = new Map();
+    const no = n => { if (!stopNo.has(n)) { stopNo.set(n, stops.length); stops.push(n); } return stopNo.get(n); };
     for (const l of lines || []) {
       const code = String(l?.publicCode ?? "").trim();
       if (!addable(code) || !String(l.id || "").startsWith(`${codespace}:Line:`)) continue;
-      const cur = byPc.get(code);
+      const cur = byPc.get(code), at = (l.quays || []).map(q => String(q?.name || "").trim()).filter(Boolean).map(no);
       // id: the first line's (route, trips and deviations ask for one line); the buses' own lineRef wins when one is out
-      if (!cur) byPc.set(code, { code, name: String(l.name || "").trim(), mode: l.transportMode || "bus", id: l.id });
-      else if (l.name && !cur.name.split(" / ").includes(l.name.trim())) cur.name = cur.name ? `${cur.name} / ${l.name.trim()}` : l.name.trim();
+      if (!cur) byPc.set(code, { code, name: String(l.name || "").trim(), mode: l.transportMode || "bus", id: l.id, stops: [...new Set(at)] });
+      else {
+        cur.stops = [...new Set([...cur.stops, ...at])];
+        if (l.name && !cur.name.split(" / ").includes(l.name.trim())) cur.name = cur.name ? `${cur.name} / ${l.name.trim()}` : l.name.trim();
+      }
     }
-    return [...byPc.values()].sort((a, b) => byCode(a.code, b.code));
+    return { lines: [...byPc.values()].sort((a, b) => byCode(a.code, b.code)), stops };
   }
 
   // Catalogue entries plus lines seen in traffic that the catalogue lacks (or all of them, when
@@ -67,18 +72,44 @@
     return inside ? 3 : 2;
   }
 
-  // entries: from merge(). liveCount: Map code -> number of buses in traffic now.
+  // The stops whose name has every word of the query, best first: Map stop number -> true when each
+  // word starts a word of the name, false when one is only inside («krysset» in «Tertneskrysset»)
+  const stopWords = names => (names || []).map(n => { const w = words(n); return { words: w, ascii: w.map(ascii) }; });
+  function stopHits(prepared, q) {
+    const out = new Map();
+    if (!q.words.length || q.words.join("").length < 3) return out;
+    prepared.forEach((st, i) => {
+      let starts = true;
+      for (const w of q.words) {
+        const list = /[æøå]/.test(w) ? st.words : st.ascii;
+        if (list.some(x => x.startsWith(w))) continue;
+        if (w.length >= 3 && list.some(x => x.includes(w))) starts = false; else return;
+      }
+      out.set(i, starts);
+    });
+    return out;
+  }
+
+  // entries: from merge(). stops: { names, prepared: stopWords(names) }, to also find the lines that
+  // stop at a place (after the ones named for it): score 4, or 5 when only inside a word; `via` = that stop. liveCount: Map code -> number of buses in traffic now.
   // Best first; among equals the lines in traffic now, then shorter numbers, then by number.
-  function search(entries, raw, { liveCount = new Map(), limit = 40 } = {}) {
+  function search(entries, raw, { liveCount = new Map(), stops = null, limit = 40 } = {}) {
     const text = String(raw ?? "").trim();
     if (!text) return [];
     const code = codeOf(text);
     const q = { code: CODE_RE.test(code) ? code : null, words: words(text) };
-    const hits = [];
-    for (const e of entries) { const s = score(e, q); if (s >= 0) hits.push({ e, s, n: liveCount.get(e.code) || 0 }); }
+    const hits = [], at = stops ? stopHits(stops.prepared, q) : new Map();
+    for (const e of entries) {
+      let s = score(e, q), via = null;
+      if (s < 0 && at.size && e.stops) {
+        const i = e.stops.find(i => at.get(i)) ?? e.stops.find(i => at.has(i));
+        if (i !== undefined) { via = stops.names[i]; s = at.get(i) ? 4 : 5; }
+      }
+      if (s >= 0) hits.push({ e, s, via, n: liveCount.get(e.code) || 0 });
+    }
     hits.sort((a, b) => a.s - b.s || (b.n > 0) - (a.n > 0) || (a.s === 1 ? a.e.code.length - b.e.code.length : 0) || byCode(a.e.code, b.e.code));
-    return hits.slice(0, limit).map(h => ({ ...h.e, score: h.s, live: h.n }));
+    return hits.slice(0, limit).map(h => ({ ...h.e, score: h.s, live: h.n, ...(h.via ? { via: h.via } : {}) }));
   }
 
-  globalThis.LineSearch = { keep, ascii, words, codeOf, isCode, looksLikeNumber, addable, prepare, buildCatalogue, merge, search };
+  globalThis.LineSearch = { keep, ascii, words, codeOf, isCode, looksLikeNumber, addable, prepare, buildCatalogue, merge, search, stopWords };
 })();

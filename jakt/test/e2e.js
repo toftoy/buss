@@ -33,6 +33,17 @@ import { readFile } from "node:fs/promises";
 const LEAFLET = ROOT + "node_modules/leaflet/dist/";
 const stops = [0, 1, 2, 3, 4].map(i => ({ id: "Q" + i, name: "Stopp " + i, latitude: 60.39 + i * 0.0045, longitude: 5.33, stopPlace: { id: "NSR:StopPlace:" + i, name: "Stopp " + i } }));
 const lineJson = { data: { line: { publicCode: "27", journeyPatterns: [{ id: "P", directionType: "outbound", quays: stops, pointsOnLink: null, serviceJourneys: [{ id: "a" }] }] } } };
+// A small GraphQL server for the bus map's mocks: it answers the query that was really asked, with
+// its aliases and only the fields it names. roots: { field: args => data }
+function answer(query, roots) {
+  const tok = query.match(/"(?:[^"\\]|\\.)*"|[A-Za-z_]\w*|[{}():,]|\[[^\]]*\]|[\d.]+/g); let i = 0;
+  const args = () => { const a = {}; i++; while (tok[i] !== ")") { const k = tok[i]; i += 2; a[k] = /^["[]/.test(tok[i]) ? JSON.parse(tok[i]) : tok[i]; i++; if (tok[i] === ",") i++; } i++; return a; };
+  const selection = () => { const out = []; i++; while (tok[i] !== "}") { let name = tok[i++], as = name, a = {}, sel = null; if (tok[i] === ":") { name = tok[i + 1]; i += 2; } if (tok[i] === "(") a = args(); if (tok[i] === "{") sel = selection(); out.push({ as, name, a, sel }); } i++; return out; };
+  const pick = (d, sel) => d == null ? null : Array.isArray(d) ? d.map(x => pick(x, sel)) : !sel ? d : Object.fromEntries(sel.map(f => [f.as, pick(typeof d[f.name] === "function" ? d[f.name](f.a) : d[f.name], f.sel)]));
+  return { data: pick(roots, selection()) };
+}
+const feedOf = list => a => list.filter(v => (!a.lineRef || v.line?.lineRef === a.lineRef) && (!a.vehicleId || v.vehicleId === a.vehicleId));
+const askedFor = r => JSON.parse(r.request().postData()).query;
 // The page tests below run on the plain Leaflet map: MapLibre is refused, so the fallback path is
 // what they test (the game map has its own test further down)
 // met.no (weather for the game map's mood) is never asked in tests: a nowcast with `wx` for now, dry by default
@@ -413,8 +424,8 @@ t("bus map: Skyss by default; another area from the panel or a link, with its ow
     geometry: [{ lat: 60.38, lon: 5.33 }, { lat: 60.39, lon: 5.33 }] }] } }); });
   await page.route("**/realtime/v2/vehicles/graphql", r => {
     const cs = JSON.parse(r.request().postData()).query.match(/codespaceId: "(\w+)"/)[1]; vq.push(cs);
-    r.fulfill({ json: { data: { vehicles: [{ vehicleId: cs + "1", destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
-      line: { lineRef: cs + ":Line:5", publicCode: "5" }, location: { latitude: 60, longitude: 8 } }] } } });
+    r.fulfill({ json: answer(askedFor(r), { timetables: () => [], vehicles: feedOf([{ vehicleId: cs + "1", destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
+      line: { lineRef: cs + ":Line:5", publicCode: "5" }, location: { latitude: 60, longitude: 8 } }]) }) });
   });
   await page.route("**/journey-planner/v3/graphql", r => r.fulfill({ json: { data: {} } }));
   const chips = () => page.$$eval("#chips .chip", l => l.map(c => c.id.slice(5)));
@@ -472,16 +483,14 @@ async function routeFollow(page, feed) {
     const q = JSON.parse(r.request().postData()).query;
     if (q.includes("timetables(")) {
       counts.timetables++;
-      const data = {};
-      for (const [, alias, ref] of q.matchAll(/(t\d+): timetables\(codespaceId: "\w+", lineRef: "([^"]+)"\)/g)) data[alias] = ref === "SKY:Line:4" ? [journey] : [];
-      return r.fulfill({ json: { data } });
+      return r.fulfill({ json: answer(q, { timetables: a => a.lineRef === "SKY:Line:4" ? [journey] : [] }) });
     }
     counts.vehicles++;
-    r.fulfill({ json: { data: { vehicles: feed.gone ? [] : [
+    r.fulfill({ json: answer(q, { vehicles: feedOf(feed.gone ? [] : [
       { vehicleId: "B4", destinationName: "Stopp 4", originName: "Stopp 0", bearing: 0, delay: 60, lastUpdated: new Date().toISOString(), vehicleStatus: feed.status || "IN_PROGRESS",
         serviceJourney: { id: "SJ4" }, monitoredCall: { order: 3, vehicleAtStop: false }, line: { lineRef: "SKY:Line:4", publicCode: "4" }, location: { latitude: feed.lat, longitude: 5.33 } },
       { vehicleId: "X1", destinationName: "Sentrum", bearing: 90, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
-        line: { lineRef: "SKY:Line:12", publicCode: "12" }, location: { latitude: 60.395, longitude: 5.335 } }] } } });
+        line: { lineRef: "SKY:Line:12", publicCode: "12" }, location: { latitude: 60.395, longitude: 5.335 } }]) }) });
   });
   await page.route("**/journey-planner/v3/graphql", r => {
     const b = JSON.parse(r.request().postData());
@@ -659,7 +668,7 @@ async function routeSearch(page, { failCatalogue = false, ids = {}, failEt = [] 
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.js"), contentType: "text/javascript" }));
   await page.route("**/cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css", async r => r.fulfill({ body: await readFile(LEAFLET + "leaflet.css"), contentType: "text/css" }));
   await page.route("**/overpass-api.de/**", r => r.fulfill({ json: { elements: [] } }));
-  const log = { jp: [], et: [], hold: null, catHold: null };
+  const log = { jp: [], et: [], vq: [], hold: null, catHold: null };
   const bus = (id, code, name, lat, lon) => ({ vehicleId: id, destinationName: "Sentrum", bearing: 0, lastUpdated: new Date().toISOString(), vehicleStatus: "IN_PROGRESS",
     line: { lineRef: "SKY:Line:" + code, publicCode: code, lineName: name }, location: { latitude: lat, longitude: lon } });
   await page.route("**/realtime/v2/vehicles/graphql", r => {
@@ -667,15 +676,15 @@ async function routeSearch(page, { failCatalogue = false, ids = {}, failEt = [] 
     if (q.includes("timetables(")) {
       log.et.push(q);
       if (failEt.some(ref => q.includes(`"${ref}"`))) return r.fulfill({ status: 503, body: "busy" });
-      const data = {}; for (const [, alias] of q.matchAll(/(t\d+): timetables\(/g)) data[alias] = [];
-      return r.fulfill({ json: { data } });
+      return r.fulfill({ json: answer(q, { timetables: () => [] }) });
     }
-    r.fulfill({ json: { data: { vehicles: [bus("V30a", "30", "Tertnes - Åsane terminal", 60.465, 5.32), bus("V30b", "30", "Tertnes - Åsane terminal", 60.47, 5.33),
-      bus("V300", "300", "Knarvik-Åsane-Bergen", 60.545, 5.29), bus("V5", "5", "Sletten - Fyllingsdalen terminal", 60.37, 5.35), bus("V12", "12", "Lyshovden - Sentrum", 60.39, 5.33)] } } });
+    log.vq.push(q);
+    r.fulfill({ json: answer(q, { vehicles: feedOf([bus("V30a", "30", "Tertnes - Åsane terminal", 60.465, 5.32), bus("V30b", "30", "Tertnes - Åsane terminal", 60.47, 5.33),
+      bus("V300", "300", "Knarvik-Åsane-Bergen", 60.545, 5.29), bus("V5", "5", "Sletten - Fyllingsdalen terminal", 60.37, 5.35), bus("V12", "12", "Lyshovden - Sentrum", 60.39, 5.33)]) }) });
   });
   const catalogue = [["3", "Støbotn - Vadmyra"], ["5", "Sletten - Fyllingsdalen terminal"], ["12", "Lyshovden - Sentrum"], ["30", "Tertnes - Åsane terminal"],
     ["31", "Ulset - Åsane terminal"], ["300", "Knarvik-Åsane-Bergen"], ["1", "Bergen lufthavn Flesland - Byparken"]]
-    .map(([c, name]) => ({ id: ids[c] || "SKY:Line:" + c, publicCode: c, name, transportMode: c === "1" ? "tram" : "bus" }))
+    .map(([c, name]) => ({ id: ids[c] || "SKY:Line:" + c, publicCode: c, name, transportMode: c === "1" ? "tram" : "bus", quays: [{ name: name.split(" - ")[0] }, ...(["3", "300"].includes(c) ? [{ name: "Handelshøyskolen" }] : [])] }))
     .concat([{ id: "SKY:FlexibleLine:x", publicCode: "Skyss Bestilling", name: "Åsane bestilling", transportMode: "bus" }]);
   await page.route("**/journey-planner/v3/graphql", async r => {
     const b = JSON.parse(r.request().postData());
@@ -731,6 +740,10 @@ t("bus map line search: number and place search show rows without network; a tap
   await input.fill("asane term");
   assert.deepEqual(await resultCodes(page), ["30", "31"]);
   assert.match(await page.locator("#lineResults li").nth(1).innerText(), /Ulset - Åsane terminal\s+ikke i trafikk nå/);
+  // a stop: the lines that stop there, the ones in traffic first, saying where
+  await input.fill("handelsh");
+  assert.deepEqual(await resultCodes(page), ["300", "3"]);
+  assert.match(await page.locator("#lineResults li").first().innerText(), /Stopper ved Handelshøyskolen · 1 i trafikk nå/);
   await input.fill("flesland");
   assert.match(await page.locator("#lineResults li").first().innerText(), /Bybane · ikke i trafikk nå/);
   await page.waitForTimeout(700);
@@ -946,6 +959,49 @@ t("bus map line search: the empty-field suggestions appear when the first positi
   assert.equal(await page.locator("#lineResults li").count(), 0);
   releaseVehicles();
   await page.locator("#lineResults li").first().waitFor();
+});
+
+t("bus map data: the whole region now and then, else the chosen lines; everything recent while all lines are shown", async ({ page, url }) => {
+  const log = await routeSearch(page);
+  await page.goto(url + "index.html"); await mapReady(page);
+  assert.match(log.vq[0], /all: vehicles\(codespaceId: "SKY"\)/);
+  await page.evaluate(() => poll());
+  assert.doesNotMatch(log.vq.at(-1), /all:/);   // only 12, 19, 26 and 27
+  assert.equal(log.vq.at(-1).match(/lineRef: /g).length, 4);
+  // the other lines' buses are remembered
+  assert.equal(await page.evaluate(() => [...vehicles.values()].filter(v => v.line.publicCode === "30").length), 2);
+  // «Vis alle andre linjer» asks at once for what has reported since, and draws them
+  const n = log.vq.length;
+  await page.evaluate(() => { const c = document.getElementById("showAll"); c.checked = true; c.onchange(); });
+  await expectSoon(async () => log.vq.length === n + 1);
+  assert.match(log.vq.at(-1), /all: vehicles\(codespaceId: "SKY", maxDataAge: "PT\d+S"\)/);
+  // a minute later the region is asked for again also when hidden; after five minutes in full
+  await page.evaluate(async () => { showAll = false; regionAt -= 61000; await poll(); });
+  assert.match(log.vq.at(-1), /all: .*maxDataAge/);
+  await page.evaluate(async () => { regionFullAt -= 301000; await poll(); });
+  assert.match(log.vq.at(-1), /^\{ all: vehicles\(codespaceId: "SKY"\)/);
+});
+
+t("bus map data: with many trips the times come from Journey Planner, and from the vehicle API if that fails", async ({ page, url }) => {
+  await routeSearch(page);
+  const now = Date.now(), iso = m => new Date(now + m * 60000).toISOString(), date = iso(0).slice(0, 10);
+  const time = (m, n) => ({ aimedDepartureTime: iso(m), expectedDepartureTime: iso(m), actualDepartureTime: null, aimedArrivalTime: iso(m), expectedArrivalTime: iso(m), actualArrivalTime: null, ...n });
+  const trips = [...Array(20).keys()].map(i => ({ serviceJourney: { id: "T" + i, date }, vehicleId: "V" + i, destinationName: "Sentrum",
+    calls: [time(5 + i, { order: 1, stopPoint: { name: "Et stopp" } }), time(25 + i, { order: 2, stopPoint: { name: "Sentrum" } })] }));
+  const et = []; let down = false;
+  await page.route("**/realtime/v2/vehicles/graphql", r => { const q = askedFor(r); if (!q.includes("timetables(")) return r.fallback(); et.push(q); r.fulfill({ json: answer(q, { timetables: a => a.lineRef === "SKY:Line:12" ? trips : [] }) }); });
+  await page.route("**/journey-planner/v3/graphql", r => { const q = askedFor(r); if (!q.includes("estimatedCalls")) return r.fallback(); if (down) return r.fulfill({ status: 503, body: "" });
+    r.fulfill({ json: answer(q, { line: () => ({ serviceJourneys: trips.map(t => ({ id: t.serviceJourney.id, estimatedCalls: () => t.calls.map(c => ({ ...c, stopPositionInPattern: c.order - 1, quay: c.stopPoint })) })) }) }) }); });
+  const seen = () => page.evaluate(() => { const j = etByLine.get("12"); return [j.length, j[0].origin, j[0].calls.length, j[0].vehicleId, j[0].aimedDep, j[0].expArr]; });
+  await page.goto(url + "index.html"); await mapReady(page);
+  const viaJp = await seen();
+  assert.deepEqual(viaJp, [20, "Et stopp", 2, "V0", now + 5 * 60000, now + 25 * 60000]);
+  assert.equal(et.length, 1); assert.doesNotMatch(et[0], /calls/);   // only which trips and buses
+  await page.locator("#departures .dep, .dep").first().waitFor();
+  down = true;
+  await page.evaluate(() => loadTimetables());
+  assert.deepEqual(await seen(), viaJp);
+  assert.equal(et.length, 3); assert.match(et[2], /calls/);
 });
 
 t("page: a stale ride from yesterday still scores yesterday's treasures (no pins: last sample's area)", async env => {
