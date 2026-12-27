@@ -850,7 +850,6 @@ async function fetchLine(id, query) {
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
 }
-// A failed route is tried again after a minute (on the next poll), not only after a reload
 // The Entur id of a line, for its route, trips and deviation messages: the lineRef of a bus out on it,
 // else the id saved with the line when it was added, else the region's line list, else the usual
 // pattern. Only Skyss and FRAM follow the pattern; e.g. AtB's line 2 is ATB:Line:2_2.
@@ -860,6 +859,7 @@ function refFor(code) {
     || cat.lines?.find(l => l.code === code)?.id
     || `${CODESPACE}:Line:${code}`;
 }
+// A failed route is tried again after a minute (on the next poll), not only after a reload
 const ROUTE_RETRY_MS = 60 * 1000;
 async function loadRoute(code) {
   const had = routes.get(code);
@@ -2225,12 +2225,13 @@ if (cat.lines) cat.state = "ok";
 const JP_TIMEOUT_MS = 15000;   // a stalled request on mobile data gives up, and can be tried again
 async function jpQuery(query) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), JP_TIMEOUT_MS);
-  let res;
-  try { res = await fetch(JOURNEY_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query }), signal: ctl.signal }); }
-  catch (e) { throw ctl.signal.aborted ? new Error("tidsavbrudd") : e; }
+  let json;
+  try {   // the timeout covers the body too, not only the headers
+    const res = await fetch(JOURNEY_URL, { method: "POST", headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME }, body: JSON.stringify({ query }), signal: ctl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    json = await res.json();
+  } catch (e) { throw ctl.signal.aborted ? new Error("tidsavbrudd") : e; }
   finally { clearTimeout(timer); }
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const json = await res.json();
   if (json.errors?.length && !json.data) throw new Error(json.errors[0].message);
   return json.data || {};
 }
@@ -2394,7 +2395,14 @@ resList.addEventListener("click", e => { const li = e.target.closest("li[data-i]
 // Close on a click elsewhere. Not on pointerdown: the list (and on a phone the whole search screen)
 // would go away under the finger and the tap land on whatever moved there. Chips, × and
 // «Tilbakestill» are part of the search and simply do their job.
-document.addEventListener("click", e => { if (srch.open && e.target.isConnected && !e.target.closest?.("#mylines")) closeResults(); }, true);
+// A press that began in the search is not «elsewhere» either: on a phone the field moves to the top
+// as it gets focus, so the click of the very tap that opened the search lands on the panel.
+let pressInSearch = false;
+document.addEventListener("pointerdown", e => { pressInSearch = !!e.target.closest?.("#mylines"); }, true);
+document.addEventListener("click", e => {
+  const own = pressInSearch; pressInSearch = false;
+  if (srch.open && !own && e.target.isConnected && !e.target.closest?.("#mylines")) closeResults();
+}, true);
 searchEl.addEventListener("blur", e => { if (srch.open && e.relatedTarget && !e.relatedTarget.closest?.("#mylines")) closeResults(); });
 window.visualViewport?.addEventListener("resize", fitResults);
 function renderList(now) {

@@ -863,6 +863,21 @@ t("bus map line search: on a phone, a chip, its × and «Tilbakestill» work whi
   assert.equal(await page.evaluate(() => document.body.classList.contains("searching")), false);
 }, PHONE);
 
+t("bus map line search: on a phone, the tap that opens the search doesn't close it, wherever the field stands", async ({ page, url }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await routeSearch(page);
+  await page.goto(url + "index.html"); await mapReady(page);
+  for (const block of ["end", "center"]) {   // the field jumps to the top on focus: the click lands on what is there now
+    await page.evaluate(b => document.getElementById("addLine").scrollIntoView({ block: b }), block);
+    const r = await page.locator("#addLine").boundingBox();
+    await page.mouse.click(r.x + 40, r.y + r.height / 2);
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => srch.open), true, block);
+    await page.locator("#searchCancel").click();
+    assert.equal(await page.evaluate(() => srch.open), false);
+  }
+});
+
 t("bus map line search: a line with no bus out uses its id from the line list, kept with the line across reloads", async ({ page, url }) => {
   const log = await routeSearch(page, { ids: { "31": "SKY:Line:31_7" } });
   await page.goto(url + "index.html"); await mapReady(page);
@@ -1028,7 +1043,7 @@ t("page: live score during the ride — pending progress, counter, toasts, ghost
   const points = async () => Number((await page.textContent("#livePoints")).replace("+", ""));
   const p0 = await points();
   await rideAlong(env, pos, 4);                            // passes Stopp 1
-  await page.locator(".toast", { hasText: "Stopp 1" }).waitFor();
+  await page.locator(".toast.card", { hasText: "Stopp 1" }).waitFor();
   assert.ok(await page.locator("#toasts .toast").count() >= 1);
   await shot(page, "toast");
   const p1 = await points();
@@ -1087,7 +1102,7 @@ t("page: reloading mid-ride does not toast again what was already earned", async
   const { page } = env, pos = { lat: 60.3905 };
   await checkInAndConfirm(env, pos);
   await rideAlong(env, pos, 4);                            // passes Stopp 1: toasted once
-  await page.locator(".toast", { hasText: "Stopp 1" }).waitFor();
+  await page.locator(".toast.card", { hasText: "Stopp 1" }).waitFor();
   await page.clock.runFor(5000);
   const shown = [];
   await page.exposeFunction("__toastSeen", t => shown.push(t));
